@@ -1,6 +1,7 @@
 mutable struct OptimizationWorkspace{K, D}
     key::Union{Nothing, K}
     data::Union{Nothing, D}
+    OptimizationWorkspace{K, D}(key, data) where {K, D} = new{K, D}(key, data)
 end
 OptimizationWorkspace() = OptimizationWorkspace{Any, Any}(nothing, nothing)
 

@@ -115,8 +115,10 @@ function conformance_problems(kind::Symbol)
         ("the least-squares fit as a JacobianObjective ($kind)", v(1.0, 0.0), conf_fit_f, nothing, conf_fit_resjac!),
     )
 end
-conf_objective(f, fdf!, ::Nothing, x0) = HessianObjective(f, fdf!; H = x0 isa StaticArray ? nothing : zeros(length(x0), length(x0)))
-conf_objective(f, ::Nothing, resjac!, x0) = JacobianObjective(f, resjac!, x0 isa StaticArray ? length(CONF_T) : zeros(length(CONF_T), length(x0)))
+# The objective of a conformance problem: exactly one of `fdf!` and `resjac!` is `nothing`
+conf_objective(f, fdf!, resjac!, x0) = isnothing(resjac!) ?
+    HessianObjective(f, fdf!; H = x0 isa StaticArray ? nothing : zeros(length(x0), length(x0))) :
+    JacobianObjective(f, resjac!, x0 isa StaticArray ? length(CONF_T) : zeros(length(CONF_T), length(x0)))
 
 # The callback of requirements 1 to 4: checks each iteration, and records the costs
 struct ConformanceCallback{F}
