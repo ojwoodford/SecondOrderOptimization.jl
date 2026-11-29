@@ -35,11 +35,11 @@ triallinearization(itdata) = nothing
 # The linearization at the point the loop moved to: a ready trial linearization swapped in, otherwise one at the current
 # point. `linearize!!(tl, data, fdf!)` is the trial linearization's part, from which an iterator that holds one builds
 # its own `linearize!!`; the default, for an iterator that holds none, linearizes at the current point.
-function linearize!!(itdata, data, fdf!::FDF) where FDF
+@inline function linearize!!(itdata, data, fdf!::FDF) where FDF
     data, cost = computelinearization!!(data, fdf!, data.variables)
     return itdata, data, cost
 end
-function linearize!!(tl::TrialLinearization{Nothing}, data, fdf!::FDF) where FDF
+@inline function linearize!!(tl::TrialLinearization{Nothing}, data, fdf!::FDF) where FDF
     data, cost = computelinearization!!(data, fdf!, data.variables)
     return tl, data, cost
 end

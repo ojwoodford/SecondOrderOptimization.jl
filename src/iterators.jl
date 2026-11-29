@@ -28,7 +28,7 @@ end
 # from rounding alone in an ill-conditioned matrix that is positive definite, without the larger
 # shift below making the step negligible. If it fails, the matrix is not positive definite, and the
 # shifted retry below runs as before.
-function probe_shift!!(data, options)
+@inline function probe_shift!!(data, options)
     md = maxdiagonal(data)
     (isfinite(md) && md > 0) || return data, false
     return solvestep!!(data, options, max(dampingfloor(data), Float64(eps(systemeltype(data)))) * md)
@@ -36,7 +36,7 @@ end
 
 # First diagonal shift tried when an undamped Newton solve fails. `max_diag` is NaN if the
 # diagonal holds a NaN, and `dampen!` ignores a NaN shift, so fall back to a fixed value.
-function initial_shift(data)
+@inline function initial_shift(data)
     md = maxdiagonal(data)
     return isfinite(md) ? max(md * 1e-4, 1e-6) : 1e-6
 end
@@ -90,7 +90,7 @@ restrictedstep(nd::NewtonData) = nd.restricted
     return NewtonData(nd.cost, restricted, nd.relinearize), data, cost
 end
 
-linearize!!(nd::NewtonData{True}, data, fdf!::FDF) where FDF = (nd, data, nd.cost)
+@inline linearize!!(nd::NewtonData{True}, data, fdf!::FDF) where FDF = (nd, data, nd.cost)
 
 # Dogleg optimization
 mutable struct DoglegData{T, L}
@@ -272,23 +272,23 @@ reset!!(lmd::LevenbergData) = LevenbergData(0.0, reset!!(lmd.tl), false)
 # Float64, where it was the constant 1e-12; 6.4e-6 for Float32; a starting value, rules.md 26): a higher floor (eps
 # times a large diagonal) holds back the weak directions of an ill-conditioned problem even where Cholesky still
 # resolves a smaller damping, and failed solves are caught by the retry loop.
-dampingcap(data) = Float64(eps(systemeltype(data)))^(3 / 4)
-function lambdafloor(::LevenbergData, data)
+@inline dampingcap(data) = Float64(eps(systemeltype(data)))^(3 / 4)
+@inline function lambdafloor(::LevenbergData, data)
     md = maxdiagonal(data)
     cap = dampingcap(data)
     return (isfinite(md) && md > 0) ? min(dampingfloor(data) * md, cap) : cap
 end
 
-function updatescaling!!(lmd::LevenbergData, data)
+@inline function updatescaling!!(lmd::LevenbergData, data)
     lmd.lambda == 0 || return lmd
     md = maxdiagonal(data)
     return LevenbergData(isfinite(md) ? max(md * 1e-6, lambdafloor(lmd, data)) : 1e-6, lmd.tl, lmd.restricted)
 end
 
 # The damped solve, at the damping λ
-dampedsolve!!(lmd::LevenbergData, λ, data, options) = solvestep!!(data, options, λ)
+@inline dampedsolve!!(lmd::LevenbergData, λ, data, options) = solvestep!!(data, options, λ)
 # The data with the damping, the trial linearization and the restricted flag of an iteration
-withlm(lmd::LevenbergData, λ, tl, restricted) = LevenbergData(λ, tl, restricted)
+@inline withlm(lmd::LevenbergData, λ, tl, restricted) = LevenbergData(λ, tl, restricted)
 
 mutable struct MarquardtData{T, L} <: LevMarData
     lambda::Float64
@@ -307,7 +307,7 @@ reset!!(lmd::MarquardtData) = (fill!(lmd.scaling, 0.0); lmd.tl = reset!!(lmd.tl)
 # then a floor of 1e-8 times the largest scale (and at least 1e-12). The scale is in the units of diag(A), as
 # `dampen!(ls, λ, s)` expects. The relative floor is about the precision of the matrix: 1e-8 for Float64, and
 # eps(Float32)^(1/2) ≈ 3.5e-4 for Float32 (the rule of single-precision.md; a starting value).
-function updatescaling!!(lmd::MarquardtData, data)
+@inline function updatescaling!!(lmd::MarquardtData, data)
     if lmd.lambda == 0
         lmd.lambda = 1e-6
     end
@@ -324,13 +324,13 @@ end
 scalingfloor(::Type{Float64}) = 1e-8
 scalingfloor(::Type{T}) where T = Float64(eps(T))^(1 / 2)
 
-lambdafloor(::MarquardtData, data) = min(dampingfloor(data), dampingcap(data))
+@inline lambdafloor(::MarquardtData, data) = min(dampingfloor(data), dampingcap(data))
 
-dampedsolve!!(lmd::MarquardtData, λ, data, options) = solvestep!!(data, options, λ, lmd.scaling)
-withlm(lmd::MarquardtData, λ, tl, restricted) = (lmd.lambda = λ; lmd.tl = tl; lmd.restricted = restricted; lmd)
+@inline dampedsolve!!(lmd::MarquardtData, λ, data, options) = solvestep!!(data, options, λ, lmd.scaling)
+@inline withlm(lmd::MarquardtData, λ, tl, restricted) = (lmd.lambda = λ; lmd.tl = tl; lmd.restricted = restricted; lmd)
 
-dampingnorm(::LevenbergData, x) = sqnorm(x)
-function dampingnorm(lmd::MarquardtData, x)
+@inline dampingnorm(::LevenbergData, x) = sqnorm(x)
+@inline function dampingnorm(lmd::MarquardtData, x)
     total = 0.0
     scaling = lmd.scaling
     @inbounds @fastmath @simd for i in eachindex(x)
@@ -345,13 +345,13 @@ triallinearization(lmd::LevMarData) = lmd.tl
 # Whether the damping term exceeds the curvature term along an accepted step s, λ·sᵀDs > sᵀHs.
 # sᵀHs = 2·(predicted − gᵀs), from the undamped predicted change already computed, so this costs
 # one dot product. A non-positive sᵀHs with λ > 0 is restricted.
-lm_restricted(λ, lmd, data, step, predicted) = λ * dampingnorm(lmd, step) > 2 * (predicted - fast_dot(getgradient(data), step))
+@inline lm_restricted(λ, lmd, data, step, predicted) = λ * dampingnorm(lmd, step) > 2 * (predicted - fast_dot(getgradient(data), step))
 
 # Multiplier for the damping after an accepted step, from the actual and the predicted change
 # in cost (Nielsen's update). The predicted change is not negative when the Hessian is
 # indefinite, in which case the step is treated as low quality. The factor is clamped so a
 # tiny or wrong-signed prediction can't make the damping explode.
-function lambda_update_factor(actual::Float64, predicted::Float64)
+@inline function lambda_update_factor(actual::Float64, predicted::Float64)
     predicted < 0 || return 2.0
     q = actual / predicted
     q >= 0.983 && return 0.1
@@ -409,11 +409,11 @@ end
 end
 
 # The linearization at the point the loop moved to, through the trial linearization
-function linearize!!(itdata::Union{LevMarData, DoglegData}, data, fdf!::FDF) where FDF
+@inline function linearize!!(itdata::Union{LevMarData, DoglegData}, data, fdf!::FDF) where FDF
     tl, data, cost = linearize!!(itdata.tl, data, fdf!)
     return withtl(itdata, tl), data, cost
 end
-withtl(lmd::LevenbergData, tl) = LevenbergData(lmd.lambda, tl, lmd.restricted)
-withtl(it::Union{MarquardtData, DoglegData}, tl) = (it.tl = tl; it)
+@inline withtl(lmd::LevenbergData, tl) = LevenbergData(lmd.lambda, tl, lmd.restricted)
+@inline withtl(it::Union{MarquardtData, DoglegData}, tl) = (it.tl = tl; it)
 
 printoutcallback(cost, x_trial, data, iteratedata::LevMarData) = printoutcallback(cost, data, 1.0 / iteratedata.lambda)

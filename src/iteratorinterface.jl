@@ -29,7 +29,7 @@ end
 # The step set to `f` applied elementwise to `vs` (written into the step's storage for a mutable system)
 @inline setstep!!(f::F, data::OptimizationInternal, vs::Vararg{Any, K}) where {F, K} =
     withfield(data, Val(:linsystem), setx!!(data.linsystem, map!!(f, getx(data.linsystem), vs...)))
-@inline predictedchange(data::OptimizationInternal, s) = quadratic_model_change(data.linsystem, s)
+@inline predictedchange(data::OptimizationInternal, s) = @inline quadratic_model_change(data.linsystem, s)
 @inline curvature(data::OptimizationInternal, v) = quadform(getA(data.linsystem), v)
 @inline maxdiagonal(data::OptimizationInternal) = max_diag(data.linsystem)
 @inline getdiagonal!(out, data::OptimizationInternal) = getdiag!(out, data.linsystem)
@@ -69,7 +69,7 @@ adapterscratch(::False, lin, ls) = nothing
 adapterscratch(::True, ::Union{Nothing, ValueLinearization}, ls) = nothing
 adapterscratch(::True, lin, ls) = adapterbuffers(getb(ls), systemeltype(ls))
 
-function computelinearization!!(data, fdf!::FDF, x) where FDF
+@inline function computelinearization!!(data, fdf!::FDF, x) where FDF
     ls = data.linsystem
     cost = 0.0
     ns = @elapsed_ns_if collectsstats(data) ((ls, cost) = linearizesystem!!(fdf!, ls, x, data.scratch))
