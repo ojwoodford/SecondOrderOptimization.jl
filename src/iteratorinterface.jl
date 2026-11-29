@@ -7,7 +7,7 @@
 @inline function solvestep!!(data::OptimizationInternal, options::OptimizationOptions)
     ls = data.linsystem
     status = Success
-    ns = @elapsed_ns_if collectsstats(data) ((ls, status) = solve!!(ls, options.linsolver))
+    ns = @elapsed_ns_if collectsstats(data) ((ls, status) = @inline solve!!(ls, options.linsolver))
     data = withfield(data, Val(:solves), data.solves + ns)
     status == Success || return withfield(data, Val(:linsystem), ls), false
     # A successful solve's x is finite (DampedLinearSolve's contract); the step is its negation
@@ -38,7 +38,7 @@ end
 @inline settrial!!(data::OptimizationInternal, s = getstep(data)) = withfield(data, Val(:varnext), update!(data.varnext, data.variables, s))
 @inline function trialcost!!(data::OptimizationInternal, f::F) where F
     cost = 0.0
-    ns = @elapsed_ns_if collectsstats(data) cost = f(data.varnext)
+    ns = @elapsed_ns_if collectsstats(data) cost = @inline f(data.varnext)
     return withfield(data, Val(:costs), data.costs + ns), cost
 end
 # The one linearization (value-passing-interface.md, V2b): `ls, cost = linearizesystem!!(lin, ls, x, scratch)`, by the
@@ -49,16 +49,16 @@ end
 @inline linearizesystem!!(lin::L, ls, x, scratch = nothing) where L = linearizesystem!!(fillsbyvalue(ls), lin, ls, x, scratch)
 @inline function linearizesystem!!(::False, fdf!::F, ls, x, scratch) where F
     ls = zero!!(ls)
-    cost = fdf!(getb(ls), getA(ls), x)
+    cost = @inline fdf!(getb(ls), getA(ls), x)
     return ls, cost
 end
 @inline function linearizesystem!!(::True, lin::ValueLinearization, ls, x, scratch)
-    cost, g, H = lin.fdf(x)
+    cost, g, H = @inline lin.fdf(x)
     return setsystem(ls, g, H), cost
 end
 @inline function linearizesystem!!(::True, fdf!::F, ls, x, scratch) where F
     g, H = scratch === nothing ? adapterbuffers(getb(ls), systemeltype(ls)) : (fill!(scratch[1], 0.0), fill!(scratch[2], zero(eltype(scratch[2]))))
-    cost = fdf!(g, H, x)
+    cost = @inline fdf!(g, H, x)
     return setsystem(ls, g, H), cost
 end
 # What the adapter hands an in-place `fdf!`: the types the static system's storage had (an MVector in Float64 and an

@@ -167,7 +167,7 @@ end
     stalls = 0       # consecutive iterations without a significant improvement of the best cost
     rose = false    # whether the previous iteration raised the cost (for the best-point bookkeeping)
 
-    data, cost = computelinearization!!(data, fdf!, data.variables)
+    data, cost = @inline computelinearization!!(data, fdf!, data.variables)
     data = withfield(withfield(data, Val(:startcost), cost), Val(:bestcost), cost)
     refcost = cost  # the best cost when `stalls` was last reset
     lowsince = Inf  # the lowest cost of the iterations since then (excluding the one that reset it)
@@ -185,7 +185,7 @@ end
 
     while converged == 0
         data = withfield(data, Val(:iternum), data.iternum + 1)
-        iteratedata, data, cost_ = iterate!!(iteratedata, data, f, fdf!, options)
+        iteratedata, data, cost_ = @inline iterate!!(iteratedata, data, f, fdf!, options)
         # The sentinels are NaNs with their own bit patterns; any other NaN is a trial point's cost, handled below
         # (NO_STEP: no step to test and no trial point to move to or show the callback)
         if isnan(cost_)
@@ -259,13 +259,15 @@ end
             converged |= settled ? TERMINATION_STALLED : TERMINATION_MAX_FAILS
         end
         converged |= (data.iternum >= options.maxiters)                  << 8
-        converged |= (Base.time_ns() > stoptime)                         << 9
+        # No clock read when there is no time limit (value-passing-interface.md, decision 5): the read is a call, round
+        # which whatever the loop holds in registers is spilled
+        converged |= (stoptime != typemax(UInt64) && Base.time_ns() > stoptime) << 9
         converged |= terminate                                           << 16
         if converged != 0
             break
         end
 
-        iteratedata, data, _ = linearize!!(iteratedata, data, fdf!)
+        iteratedata, data, _ = @inline linearize!!(iteratedata, data, fdf!)
         maxgrad = maximum(abs, getgrad(data.linsystem))::Float64
         converged |= isinf(maxgrad)                                      << 11
         converged |= isnan(maxgrad)                                      << 12
