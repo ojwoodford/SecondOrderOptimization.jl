@@ -22,9 +22,9 @@ end
         data, cost = trialcost!!(data, f)
         return tl, data, cost
     end
-    trial = zero!!(sharex(tl.trial, data.linsystem))
+    trial = sharex(tl.trial, data.linsystem)
     cost = 0.0
-    ns = @elapsed_ns_if collectsstats(data) cost = fdf!(getb(trial), getA(trial), data.varnext)
+    ns = @elapsed_ns_if collectsstats(data) ((trial, cost) = linearizesystem!!(fdf!, trial, data.varnext, data.scratch))
     tl.trial = trial
     tl.ready = true
     tl.cost = cost

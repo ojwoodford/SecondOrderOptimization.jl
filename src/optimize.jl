@@ -35,6 +35,15 @@ function checkentry(x, obj::HessianObjective, options::OptimizationOptions)
 end
 checkentry(x, obj::JacobianObjective, options::OptimizationOptions) = checkobjective(x, obj, options)
 checkbuild(x, obj::HessianObjective) = checkhessian(obj.H, dynamic(nvars(x)))
+# A value linearization needs a static system: H = nothing with a static x0 (the optimizer's static rule), or a static
+# prototype
+function checkbuild(x, obj::HessianObjective{<:Any, <:ValueLinearization})
+    checkhessian(obj.H, dynamic(nvars(x)))
+    (isnothing(obj.H) ? usesstaticsystem(x) : obj.H isa StaticMatrix) || throw(ArgumentError("A ValueLinearization needs a static " *
+        "linear system: x0 of static size with at most $MAX_STATIC_SYSTEM variables and H = nothing, or a static Hessian prototype " *
+        "(an SMatrix or MMatrix). Here x0 is a $(typeof(x)) and H a $(typeof(obj.H)); use an in-place fdf!(g, H, x) instead."))
+    return nothing
+end
 checkbuild(x, obj::JacobianObjective) = nothing
 # The linear system for the variables `x`: the optimizer decides its size and whether it is static
 # (`systemsize`), and the prototype its storage
@@ -121,7 +130,7 @@ function optimize_internal!(x, obj::AnyObjective, options::OptimizationOptions, 
     else
         checkbuild(x, obj)
         ls = isnothing(workspace) ? objective_linearsystem(x, obj, options.linsolver) : workspace_linearsystem(x, obj, options.linsolver)
-        data = OptimizationInternal(ls, x, startstats, options.collectstats)
+        data = OptimizationInternal(ls, x, startstats, options.collectstats, linearizer(obj))
         iteratedata = construct(options.iterator, ls, options.callbackchangesstate)
         if !isnothing(workspace)
             storeworkspace!(workspace, cachekey(x, options, structure), (data, iteratedata))

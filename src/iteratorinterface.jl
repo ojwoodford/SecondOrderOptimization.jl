@@ -41,10 +41,38 @@ end
     ns = @elapsed_ns_if collectsstats(data) cost = f(data.varnext)
     return withfield(data, Val(:costs), data.costs + ns), cost
 end
+# The one linearization (value-passing-interface.md, V2b): `ls, cost = linearizesystem!!(lin, ls, x, scratch)`, by the
+# filling the system's type states. In place: `zero!!`, then `fdf!(getb(ls), getA(ls), x)`. By value:
+# `ValueLinearization`'s `(cost, g, H)`, then `setsystem`. An in-place `fdf!` meeting a value system writes into static
+# arrays, zeroed, whose values are handed on (the adapter): the state's `scratch`, built with the state, so that nothing
+# is allocated whether or not `fdf!` is inlined (local arrays that a call does not inline are allocated on the heap).
+@inline linearizesystem!!(lin::L, ls, x, scratch = nothing) where L = linearizesystem!!(fillsbyvalue(ls), lin, ls, x, scratch)
+@inline function linearizesystem!!(::False, fdf!::F, ls, x, scratch) where F
+    ls = zero!!(ls)
+    cost = fdf!(getb(ls), getA(ls), x)
+    return ls, cost
+end
+@inline function linearizesystem!!(::True, lin::ValueLinearization, ls, x, scratch)
+    cost, g, H = lin.fdf(x)
+    return setsystem(ls, g, H), cost
+end
+@inline function linearizesystem!!(::True, fdf!::F, ls, x, scratch) where F
+    g, H = scratch === nothing ? adapterbuffers(getb(ls), systemeltype(ls)) : (fill!(scratch[1], 0.0), fill!(scratch[2], zero(eltype(scratch[2]))))
+    cost = fdf!(g, H, x)
+    return setsystem(ls, g, H), cost
+end
+# What the adapter hands an in-place `fdf!`: the types the static system's storage had (an MVector in Float64 and an
+# MMatrix in the system's element type), zeroed
+@inline adapterbuffers(::StaticVector{N}, ::Type{T}) where {N, T} = zero(MVector{N, Float64}), zero(MMatrix{N, N, T})
+# The state's storage for the adapter: for an in-place linearization of a value system only
+adapterscratch(::False, lin, ls) = nothing
+adapterscratch(::True, ::Union{Nothing, ValueLinearization}, ls) = nothing
+adapterscratch(::True, lin, ls) = adapterbuffers(getb(ls), systemeltype(ls))
+
 function computelinearization!!(data, fdf!::FDF, x) where FDF
-    ls = zero!!(data.linsystem)
+    ls = data.linsystem
     cost = 0.0
-    ns = @elapsed_ns_if collectsstats(data) cost = fdf!(getb(ls), getA(ls), x)
+    ns = @elapsed_ns_if collectsstats(data) ((ls, cost) = linearizesystem!!(fdf!, ls, x, data.scratch))
     return withfield(withfield(data, Val(:gradients), data.gradients + ns), Val(:linsystem), ls), cost
 end
 @inline linearizetrial!!(data::OptimizationInternal, fdf!::FDF) where FDF = computelinearization!!(data, fdf!, data.varnext)

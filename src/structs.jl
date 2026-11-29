@@ -253,7 +253,7 @@ statscollected(x::OptimizationResult) = !(x.timetotal == 0 && x.timeinit == 0 &&
 # The loop's state: an immutable value (improvements.md item 19, stage 3). A function that changes it returns a new one
 # (`withfield`), and every caller uses what is returned. The linear system is a value (the static system) or a reference
 # (a mutable system, changed in place); so are the variables.
-struct OptimizationInternal{LSType, VarType, C <: StaticBool}
+struct OptimizationInternal{LSType, VarType, C <: StaticBool, S}
     # Costs
     startcost::Float64
     bestcost::Float64
@@ -271,11 +271,16 @@ struct OptimizationInternal{LSType, VarType, C <: StaticBool}
     varnext::VarType
     varbest::VarType
     varbestvalid::Bool
+    # Storage the adapter fills when an in-place `fdf!` meets a value system (iteratorinterface.jl), or nothing: owned
+    # by the state, so that a linearization allocates nothing whether or not `fdf!` is inlined
+    scratch::S
 end
-# `collectstats` from the options: whether the run is timed and its allocations counted
-function OptimizationInternal(linsystem::LSType, x0::VarType, startstats=Stats(), ::C=True()) where {LSType, VarType, C <: StaticBool}
-    return OptimizationInternal{LSType, VarType, C}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(), TimeCounter(), 0,
-                                                    linsystem, x0, copyvars(x0), x0, false)
+# `collectstats` from the options: whether the run is timed and its allocations counted; `lin`, the linearization the
+# run calls, decides the adapter's storage
+function OptimizationInternal(linsystem::LSType, x0::VarType, startstats=Stats(), ::C=True(), lin=nothing) where {LSType, VarType, C <: StaticBool}
+    scratch = adapterscratch(fillsbyvalue(linsystem), lin, linsystem)
+    return OptimizationInternal{LSType, VarType, C, typeof(scratch)}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(),
+                                                                       TimeCounter(), 0, linsystem, x0, copyvars(x0), x0, false, scratch)
 end
 
 # `x` with its field `F` replaced by `v`: a new value of the same type (the loop's state, an iterator's data)
@@ -295,7 +300,7 @@ startsnapshot(::False) = Stats(0, 0, Base.time_ns())
 
 # The state at the start of a run on `x0`, from a state built for the same structure: the counters cleared, and the
 # variable buffers chosen so that none of them is `x0`
-function reset!!(data::OptimizationInternal{L, V, C}, x0, startstats) where {L, V, C}
+function reset!!(data::OptimizationInternal{L, V, C, S}, x0, startstats) where {L, V, C, S}
     variables, varnext, varbest = data.variables, data.varnext, data.varbest
     if x0 === varnext
         variables, varnext = varnext, variables
@@ -306,6 +311,6 @@ function reset!!(data::OptimizationInternal{L, V, C}, x0, startstats) where {L, 
     end
     varnext = syncvars!(varnext, x0)
     varbest = data.varbestvalid ? syncvars!(varbest, x0) : x0
-    return OptimizationInternal{L, V, C}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(), TimeCounter(), 0,
-                                         data.linsystem, variables, varnext, varbest, data.varbestvalid)
+    return OptimizationInternal{L, V, C, S}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(), TimeCounter(), 0,
+                                            data.linsystem, variables, varnext, varbest, data.varbestvalid, data.scratch)
 end

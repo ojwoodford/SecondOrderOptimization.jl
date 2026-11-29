@@ -21,7 +21,7 @@ import OptimizationVariableInterface: nvars, update, update!, copyvars, syncvars
 # The public API: every exported name is documented in the API reference, and nothing else is
 # exported. The test suite pins this list (test/publicapi.jl).
 export optimize, optimize!
-export HessianObjective, JacobianObjective
+export HessianObjective, JacobianObjective, ValueLinearization
 export OptimizationOptions, OptimizationResult, OptimizationWorkspace, isconverged
 export CostTrajectory
 export nullcallback, printoutcallback, storecostscallback

@@ -1,4 +1,31 @@
 """
+    ValueLinearization(fdf)
+
+The linearization of a [`HessianObjective`](@ref) in value form, for a static system: `fdf(x) -> (cost, g, H)`
+returns the cost, the gradient and the Hessian at `x` as values (an `SVector` and an `SMatrix` or
+`SHermitianCompact`, say), which the optimizer hands to the linear system without writing them to memory.
+`HessianObjective(f, ValueLinearization(fdf))` is used as `HessianObjective(f, fdf!)` is.
+
+The linear system must be static: `x0` of static size with at most `MAX_STATIC_SYSTEM` variables and `H = nothing`,
+or a static Hessian prototype (an `SMatrix` or `MMatrix`). Any other combination is an `ArgumentError` before
+anything is evaluated. Only the lower triangle of `H` is read (as `SHermitianCompact` stores it), so `H` must be
+symmetric; the gradient is taken in `Float64` and `H` in the system's element type.
+
+# Example
+```julia
+using StaticArrays
+f(x) = (1 - x[1])^2 + 100 * (x[2] - x[1]^2)^2
+fdf(x) = (f(x),
+          SVector(-2 * (1 - x[1]) - 400 * x[1] * (x[2] - x[1]^2), 200 * (x[2] - x[1]^2)),
+          SMatrix{2, 2}(2 - 400 * x[2] + 1200 * x[1]^2, -400 * x[1], -400 * x[1], 200.0))
+x, result = optimize(SVector(-1.2, 1.0), HessianObjective(f, ValueLinearization(fdf)))
+```
+"""
+struct ValueLinearization{FDF}
+    fdf::FDF     # fdf(x) -> (cost, g, H)
+end
+
+"""
     HessianObjective(f, fdf!; H = nothing)
 
 An objective given by its cost and by its gradient and Hessian, for [`optimize`](@ref) and
