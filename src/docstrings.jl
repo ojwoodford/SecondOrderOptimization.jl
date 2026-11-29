@@ -511,7 +511,7 @@ Restores the iterator's data to the state [`construct`](@ref) returned, so that 
 [`OptimizationWorkspace`](@ref) repeats a first run. Required. Part of
 [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-reset!
+reset!!
 
 """
     iterate!(itdata, data, f, fdf!, options) -> Float64
@@ -720,7 +720,7 @@ TrialLinearization
 Marks the spare linearization as not ready: for a trial the iterator rejects, after a failed solve, and at the start
 of [`iterate!`](@ref). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-discardtrial!
+discardtrial!!
 
 """
     linearizetrial!(data, fdf!) -> Float64

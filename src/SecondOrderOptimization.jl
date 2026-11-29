@@ -71,14 +71,14 @@ The interface for writing an iterator: the methods an iterator defines (`iterato
 interface.
 """
 module IteratorInterface
-import ..SecondOrderOptimization: iteratorname, construct, reset!, iterate!!, restrictedstep, triallinearization, linearize!!,
+import ..SecondOrderOptimization: iteratorname, construct, reset!!, iterate!!, restrictedstep, triallinearization, linearize!!,
     solvestep!!, undamp!!, systemisfinite, systemeltype, dampingfloor, getgradient, getstep, setstep!!, similarstep,
     predictedchange, curvature, maxdiagonal, getdiagonal!, getbestcost, settrial!!, trialcost!!, linearizetrial!!,
-    TrialLinearization, discardtrial!, LINSOLVER_FAILED, NO_STEP, check_iterator
-export iteratorname, construct, reset!, iterate!!, restrictedstep, triallinearization, linearize!!
+    TrialLinearization, discardtrial!!, LINSOLVER_FAILED, NO_STEP, check_iterator
+export iteratorname, construct, reset!!, iterate!!, restrictedstep, triallinearization, linearize!!
 export solvestep!!, undamp!!, systemisfinite, systemeltype, dampingfloor, getgradient, getstep, setstep!!, similarstep
 export predictedchange, curvature, maxdiagonal, getdiagonal!, getbestcost, settrial!!, trialcost!!, linearizetrial!!
-export TrialLinearization, discardtrial!, LINSOLVER_FAILED, NO_STEP
+export TrialLinearization, discardtrial!!, LINSOLVER_FAILED, NO_STEP
 export check_iterator
 end
 

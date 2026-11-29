@@ -142,7 +142,7 @@ end
 function run_cached_optimize!(cached::Tuple{D, ID}, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB, startstats::Stats) where {D, ID, F, FDF, CB}
     data, iteratedata = cached
     data = reset!!(data, x, startstats)
-    reset!(iteratedata)
+    iteratedata = reset!!(iteratedata)
     return run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
 end
 
