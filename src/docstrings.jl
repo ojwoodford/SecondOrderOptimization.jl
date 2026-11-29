@@ -671,7 +671,7 @@ maxdiagonal
 Writes the undamped diagonal of the system's matrix (the squared column norms of `J` for a Jacobian system) into
 `out`, a vector like the step, and returns it. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-getdiagonal!
+getdiagonal!!
 
 """
     getbestcost(data) -> Float64

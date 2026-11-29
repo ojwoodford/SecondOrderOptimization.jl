@@ -25,14 +25,17 @@ end
 @inline dampingfloor(data::OptimizationInternal) = dampingfloor(data.linsystem)
 @inline getgradient(data::OptimizationInternal) = getb(data.linsystem)
 @inline getstep(data::OptimizationInternal) = getx(data.linsystem)
-@inline similarstep(ls::AbstractLinearSystem) = similar(getx(ls))
+# A work vector of the step's type: an array for a mutable system, a value (zero) for a value system
+@inline similarstep(ls::AbstractLinearSystem) = similarstep(fillsbyvalue(ls), ls)
+@inline similarstep(::False, ls) = similar(getx(ls))
+@inline similarstep(::True, ls) = zero(getx(ls))
 # The step set to `f` applied elementwise to `vs` (written into the step's storage for a mutable system)
 @inline setstep!!(f::F, data::OptimizationInternal, vs::Vararg{Any, K}) where {F, K} =
     withfield(data, Val(:linsystem), setx!!(data.linsystem, map!!(f, getx(data.linsystem), vs...)))
 @inline predictedchange(data::OptimizationInternal, s) = @inline quadratic_model_change(data.linsystem, s)
 @inline curvature(data::OptimizationInternal, v) = quadform(getA(data.linsystem), v)
 @inline maxdiagonal(data::OptimizationInternal) = max_diag(data.linsystem)
-@inline getdiagonal!(out, data::OptimizationInternal) = getdiag!(out, data.linsystem)
+@inline getdiagonal!!(out, data::OptimizationInternal) = getdiag!!(out, data.linsystem)
 @inline getbestcost(data::OptimizationInternal) = data.bestcost
 # The trial point, the current point updated by the step (`update!` rebuilds an immutable variable)
 @inline settrial!!(data::OptimizationInternal, s = getstep(data)) = withfield(data, Val(:varnext), update!(data.varnext, data.variables, s))
