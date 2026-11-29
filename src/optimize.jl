@@ -132,24 +132,17 @@ end
 
 function run_cached_optimize!(cached::Tuple{D, ID}, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB, startstats::Stats) where {D, ID, F, FDF, CB}
     data, iteratedata = cached
-    reset!(data, x, startstats)
+    data = reset!!(data, x, startstats)
     reset!(iteratedata)
     return run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
 end
 
 function run_optimize!(data::D, iteratedata::ID, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
-    data.init = snapshot(data)
-    converged = optimizeloop!(data, iteratedata, f, fdf!, options, callback)
-    data.optimize = snapshot(data)
+    data = withfield(data, Val(:init), snapshot(data))
+    data, iteratedata, converged = optimizeloop!!(data, iteratedata, f, fdf!, options, callback)
+    data = withfield(data, Val(:optimize), snapshot(data))
     if data.variables !== x
         x = syncvars!(x, data.variables)
-        if data.varnext === x
-            data.varnext = data.variables
-        end
-        if data.varbestvalid && data.varbest === x
-            data.varbest = data.variables
-        end
-        data.variables = x
     end
     return x, OptimizationResult(data, converged, dynamic(options.iterator))
 end
@@ -158,14 +151,15 @@ end
 # state may do. (Out of line, so that the loop does not build the message.)
 @noinline callbackchangedcost(given, returned) = throw(ArgumentError("The callback changed the cost (from $given to $returned), but callbackchangesstate is false. A callback that changes the variables or the cost needs OptimizationOptions(callbackchangesstate = true)."))
 
-@inline function optimizeloop!(data::D, iteratedata::ID, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
+# The loop. The state `data` and the iterator's data are values: the loop rebinds what each function returns, and
+# returns both with the termination bits.
+@inline function optimizeloop!!(data::D, iteratedata::ID, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
     stoptime = typemax(UInt64) - options.maxtime <= Base.time_ns() ? typemax(UInt64) : Base.time_ns() + options.maxtime
     stalls = 0       # consecutive iterations without a significant improvement of the best cost
     rose = false    # whether the previous iteration raised the cost (for the best-point bookkeeping)
 
-    cost = computelinearization!(data, fdf!, data.variables)
-    data.startcost = cost
-    data.bestcost = cost
+    data, cost = computelinearization!!(data, fdf!, data.variables)
+    data = withfield(withfield(data, Val(:startcost), cost), Val(:bestcost), cost)
     refcost = cost  # the best cost when `stalls` was last reset
     lowsince = Inf  # the lowest cost of the iterations since then (excluding the one that reset it)
     highsince = -Inf # and the highest
@@ -181,8 +175,8 @@ end
     converged |= (maxgrad < options.gtol)                            << 13
 
     while converged == 0
-        data.iternum += 1
-        cost_ = iterate!(iteratedata, data, f, fdf!, options)
+        data = withfield(data, Val(:iternum), data.iternum + 1)
+        iteratedata, data, cost_ = iterate!!(iteratedata, data, f, fdf!, options)
         # The sentinels are NaNs with their own bit patterns; any other NaN is a trial point's cost, handled below
         # (NO_STEP: no step to test and no trial point to move to or show the callback)
         if isnan(cost_)
@@ -192,7 +186,7 @@ end
                 break
             end
         end
-        undamp!(data)   # so that an iterator need not, and the callback sees the undamped system
+        data = undamp!!(data)   # so that an iterator need not, and the callback sees the undamped system
         cost, terminate = callback(cost_, data.varnext, data, iteratedata)
         dynamic(options.callbackchangesstate) || isequal(cost, cost_) || callbackchangedcost(cost_, cost)
 
@@ -204,7 +198,7 @@ end
         # there the cost no longer changes
         unrestricted = !(dcost >= 0 && restrictedstep(iteratedata))
         if dcost >= 0
-            data.bestcost = cost
+            data = withfield(data, Val(:bestcost), cost)
             rose = false
             # A significant improvement resets the stall counter. With stalltol = 0 every iteration
             # that does not raise the cost resets it (refcost then always equals bestcost), so
@@ -227,15 +221,14 @@ end
             if !rose     # the first rise since the best cost: keep the best point
                 rose = true
                 if !data.varbestvalid
-                    data.varbest = copyvars(data.variables)
-                    data.varbestvalid = true
+                    data = withfield(withfield(data, Val(:varbest), copyvars(data.variables)), Val(:varbestvalid), true)
                 else
-                    data.variables, data.varbest = data.varbest, data.variables
+                    data = swapvars(data, Val(:variables), Val(:varbest))
                 end
             end
         end
 
-        data.variables, data.varnext = data.varnext, data.variables
+        data = swapvars(data, Val(:variables), Val(:varnext))
 
         maxstep = maximum(abs, getx(data.linsystem))::Float64
         converged |= isinf(cost)                                         << 0
@@ -263,7 +256,7 @@ end
             break
         end
 
-        linearize!(iteratedata, data, fdf!)
+        iteratedata, data, _ = linearize!!(iteratedata, data, fdf!)
         maxgrad = maximum(abs, getgrad(data.linsystem))::Float64
         converged |= isinf(maxgrad)                                      << 11
         converged |= isnan(maxgrad)                                      << 12
@@ -271,7 +264,10 @@ end
     end
 
     if !(data.bestcost >= cost)
-        data.variables, data.varbest = data.varbest, data.variables
+        data = swapvars(data, Val(:variables), Val(:varbest))
     end
-    return converged
+    return data, iteratedata, converged
 end
+
+# The state with two of its variable buffers exchanged
+@inline swapvars(data, a::Val{A}, b::Val{B}) where {A, B} = withfield(withfield(data, a, getfield(data, B)), b, getfield(data, A))

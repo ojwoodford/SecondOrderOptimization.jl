@@ -525,7 +525,7 @@ an iterator reads `options.dstep` and `options.reldcost`, and hands `options` it
 The loop moves to the returned point even if its cost is higher, keeping the best point itself; to reject a step, retry
 inside `iterate!`. Required. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-iterate!
+iterate!!
 
 """
     restrictedstep(itdata) -> Bool
@@ -555,7 +555,7 @@ evaluates `fdf!` at the current point. Override it only to do something else, fo
 iterator has already computed by [`linearizetrial!`](@ref). Part of
 [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-linearize!
+linearize!!
 
 # The functions an iterator calls on the loop's state
 
@@ -571,7 +571,7 @@ the negated solution, into [`getstep`](@ref)`(data)` and returns `true`; otherwi
 contents are undefined. Each call counts as one linear solve in the result, and is timed. Part of
 [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-solvestep!
+solvestep!!
 
 """
     undamp!(data)
@@ -579,7 +579,7 @@ solvestep!
 Sets the system's damping to zero, so that [`predictedchange`](@ref) and [`curvature`](@ref) use the undamped model.
 The loop undamps after each iteration. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-undamp!
+undamp!!
 
 """
     systemisfinite(data) -> Bool
@@ -622,6 +622,16 @@ The step storage, which [`solvestep!`](@ref) writes. An iterator leaves the step
 [`iterate!`](@ref). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 getstep
+
+"""
+    setstep!!(f, data, vs...) -> data
+
+Returns the state with its step ([`getstep`](@ref)) set to `f` applied elementwise to the vectors `vs`, as
+`getstep(data) .= f.(vs...)` would set it, but written into the step's storage only when the linear system is a
+mutable one: for a static system the step is a value, and a new state is returned. The vectors may include
+`getstep(data)` itself. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+"""
+setstep!!
 
 """
     similarstep(ls) -> AbstractVector{Float64}
@@ -677,7 +687,7 @@ getbestcost
 Sets the trial point to the current point updated by the step `s`, [`getstep`](@ref)`(data)` by default. Part of
 [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-settrial!
+settrial!!
 
 """
     trialcost!(data, f) -> Float64
@@ -689,7 +699,7 @@ and `tl` holds a spare system, the cost is computed by `fdf!`, linearizing at th
 and timed as a gradient evaluation), which is then ready for the next [`linearize!`](@ref); otherwise by `f`, as the
 first form. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-trialcost!
+trialcost!!
 
 """
     TrialLinearization(ls, callbackchangesstate::StaticBool)
@@ -719,7 +729,7 @@ Linearizes the objective at the trial point into the current system, in place, a
 and timed as a gradient evaluation. For an iterator that always moves to its trial point: it then returns that cost
 from its own [`linearize!`](@ref) method. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
-linearizetrial!
+linearizetrial!!
 
 """
     LINSOLVER_FAILED
