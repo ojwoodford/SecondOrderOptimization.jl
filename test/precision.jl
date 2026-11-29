@@ -87,7 +87,7 @@ const PR_ITERATORS = (:newton, :levenbergmarquardt, :levenbergmarquardt_dtd, :do
         @test eltype(x32) === Float64 && r32.bestcost isa Float64
         # The system is Float32; the gradient, the step and the damping are not
         ws = OptimizationWorkspace(copy(x0), obj32, opts)
-        data, iteratedata = ws.data
+        data, iteratedata = ws.data.data, ws.data.itdata
         @test systemeltype(data.linsystem) === Float32
         @test eltype(getb(data.linsystem)) === Float64 && eltype(getx(data.linsystem)) === Float64
         hasproperty(iteratedata, :lambda) && @test iteratedata.lambda isa Float64
@@ -150,7 +150,7 @@ end
         @test isconverged(r64) && isconverged(r32)
         @test abs(r32.bestcost - r64.bestcost) <= 1e-6 * abs(r64.bestcost)
         ws = OptimizationWorkspace(copy(x0), obj32, opts)
-        @test systemeltype(ws.data[1].linsystem) === Float32 && eltype(getr(getA(ws.data[1].linsystem))) === Float64
+        @test systemeltype(ws.data.data.linsystem) === Float32 && eltype(getr(getA(ws.data.data.linsystem))) === Float64
         warm(x, obj, o, w) = @allocated optimize!(x, obj, o; workspace = w)
         warm(copy(x0), obj32, opts, ws)
         @test warm(copy(x0), obj32, opts, ws) == 0
@@ -181,7 +181,7 @@ pr_qrsolvers(::Type{SparseMatrixCSC{Float32, Int}}) = Float32 <: SparseArrays.CH
         @test abs(r32.bestcost - r64.bestcost) <= 1e-6 * abs(r64.bestcost)
         @test eltype(x32) === Float64 && r32.bestcost isa Float64
         ws = OptimizationWorkspace(copy(x0), obj32, opts)
-        @test systemeltype(ws.data[1].linsystem) === Float32 && eltype(getb(ws.data[1].linsystem)) === Float64
+        @test systemeltype(ws.data.data.linsystem) === Float32 && eltype(getb(ws.data.data.linsystem)) === Float64
         # Zero allocation per iteration on the dense reduced storage (the sparse one's CHOLMOD and LDLFactorizations
         # allocate inside the library, as in Float64)
         if R <: Matrix

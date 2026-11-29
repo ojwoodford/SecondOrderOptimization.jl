@@ -372,7 +372,7 @@ SOO.update(x::Rot3, dx, start=1) = Rot3(x.R * expso3(SVector(dx[start], dx[start
         x3, _ = optimize([0.0, 0.0], obj3, opts; workspace=ws)
         @test x3 ≈ [1.0, 2.0]
         @test SOO.workspacevalid(ws, [0.0, 0.0], opts, key(obj3)) && !SOO.workspacevalid(ws, [0.0, 0.0], opts, key(objJ))
-        @test size(getA(ws.data[1].linsystem).J) == (3, 2)
+        @test size(getA(ws.data.data.linsystem).J) == (3, 2)
         xh, _ = @test_logs (:warn, r"emptied") optimize([3.0, 3.0], objH, opts; workspace=OptimizationWorkspace([-1.2, 1.0], objJ, opts))
         @test xh ≈ [0.0, 0.0] atol=1e-8
         xj, _ = @test_logs (:warn, r"emptied") optimize([-1.2, 1.0], objJ, opts; workspace=OptimizationWorkspace([3.0, 3.0], objH, opts))

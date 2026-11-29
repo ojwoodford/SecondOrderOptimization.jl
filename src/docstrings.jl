@@ -499,31 +499,35 @@ iteratorname
 
 Returns the data of the iterator `:name` for a run on the linear system `ls`: the state it keeps between
 iterations. Required, one method per iterator. It may call [`similarstep`](@ref)`(ls)` for work vectors, and
-`TrialLinearization(ls, callbackchangesstate)`, and nothing else of `ls`. Part of
+`TrialLinearization(ls, callbackchangesstate)`, and nothing else of `ls`. The data may be an immutable value (the
+built-in iterators' are), since every function that changes it returns it. Part of
 [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 construct
 
 """
-    reset!(itdata)
+    reset!!(itdata) -> itdata
 
-Restores the iterator's data to the state [`construct`](@ref) returned, so that a run with a reused
-[`OptimizationWorkspace`](@ref) repeats a first run. Required. Part of
-[`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+Returns the iterator's data in the state [`construct`](@ref) returned (a new value, or the same object reset), so
+that a run with a reused [`OptimizationWorkspace`](@ref) repeats a first run. Required. Also `reset!!(tl)` for a
+[`TrialLinearization`](@ref). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 reset!!
 
 """
-    iterate!(itdata, data, f, fdf!, options) -> Float64
+    iterate!!(itdata, data, f, fdf!, options) -> (itdata, data, cost)
 
-One iteration. Sets the trial point ([`settrial!`](@ref)) and leaves the step in [`getstep`](@ref)`(data)`, and returns
-the cost at the trial point (`NaN` if the cost there is `NaN`); or [`LINSOLVER_FAILED`](@ref) when no solve succeeded; or
-[`NO_STEP`](@ref) when no finite step could be formed. `f` is the objective's cost function and `fdf!` its linearization, to be handed to the functions that evaluate
-them ([`trialcost!`](@ref), [`linearizetrial!`](@ref)); `options` is the run's [`OptimizationOptions`](@ref), of which
-an iterator reads `options.dstep` and `options.reldcost`, and hands `options` itself to [`solvestep!`](@ref).
+One iteration. Returns the iterator's data for the next iteration, the loop's state `data` as the functions it called
+returned it, and a `Float64`: the cost at the trial point (`NaN` if the cost there is `NaN`), having set the trial
+point ([`settrial!!`](@ref)) and left the step in [`getstep`](@ref)`(data)`; or [`LINSOLVER_FAILED`](@ref) when no
+solve succeeded; or [`NO_STEP`](@ref) when no finite step could be formed. `data` is a value: every function that
+changes it returns the new state, which the iterator uses from then on. `f` is the objective's cost function and
+`fdf!` its linearization, to be handed to the functions that evaluate them ([`trialcost!!`](@ref),
+[`linearizetrial!!`](@ref)); `options` is the run's [`OptimizationOptions`](@ref), of which an iterator reads
+`options.dstep` and `options.reldcost`, and hands `options` itself to [`solvestep!!`](@ref).
 
 The loop moves to the returned point even if its cost is higher, keeping the best point itself; to reject a step, retry
-inside `iterate!`. Required. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+inside `iterate!!`. Required. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 iterate!!
 
@@ -540,19 +544,30 @@ restrictedstep
 """
     triallinearization(itdata) -> Union{TrialLinearization, Nothing}
 
-The iterator's [`TrialLinearization`](@ref), if it holds one, so that the default [`linearize!`](@ref) can swap in the
-linearization it made at an accepted trial point, and so that a run with a reused workspace can prepare its spare
-system. Optional; the default is `nothing`. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+The iterator's [`TrialLinearization`](@ref), if it holds one, so that a run with a reused workspace can prepare its
+spare system. Optional; the default is `nothing`. An iterator that holds one also defines [`linearize!!`](@ref).
+Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 triallinearization
 
 """
-    linearize!(itdata, data, fdf!) -> Float64
+    linearize!!(itdata, data, fdf!) -> (itdata, data, cost)
+    linearize!!(tl::TrialLinearization, data, fdf!) -> (tl, data, cost)
 
-Linearizes the objective at the current point, the point the loop moved to, and returns the cost there. Optional:
-the default swaps in a trial linearization the iterator has ready (see `triallinearization`), and otherwise
-evaluates `fdf!` at the current point. Override it only to do something else, for example to return a cost the
-iterator has already computed by [`linearizetrial!`](@ref). Part of
+Linearizes the objective at the current point, the point the loop moved to, and returns the iterator's data, the
+state, and the cost there. The default, for an iterator that holds no trial linearization, evaluates `fdf!` at the
+current point. An iterator that holds a [`TrialLinearization`](@ref) defines its own from the second form, which
+swaps in the trial linearization when it is ready (a rebinding: no evaluation) and otherwise evaluates `fdf!`, and
+returns the trial linearization to keep:
+
+```julia
+function IteratorInterface.linearize!!(d::MyData, data, fdf!)
+    tl, data, cost = linearize!!(d.tl, data, fdf!)
+    return MyData(d.stepsize, tl), data, cost
+end
+```
+
+An iterator may also return a cost it has already computed by [`linearizetrial!!`](@ref). Part of
 [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 linearize!!
@@ -560,24 +575,25 @@ linearize!!
 # The functions an iterator calls on the loop's state
 
 """
-    solvestep!(data, options) -> Bool
-    solvestep!(data, options, λ)
-    solvestep!(data, options, λ, scaling)
+    solvestep!!(data, options) -> (data, ok::Bool)
+    solvestep!!(data, options, λ)
+    solvestep!!(data, options, λ, scaling)
 
-Solves the linear system for the step with the run's linear solver, `options.linsolver`. The two-argument form solves
-the system as it is currently damped; the others first set the damping to `λ` (a multiple of the identity), or to `λ`
-times the diagonal `scaling` (Marquardt's form), which stays set until it is changed. On success writes the step,
-the negated solution, into [`getstep`](@ref)`(data)` and returns `true`; otherwise returns `false`, and the step's
-contents are undefined. Each call counts as one linear solve in the result, and is timed. Part of
-[`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+Solves the linear system for the step with the run's linear solver, `options.linsolver`, and returns the state and
+whether the solve succeeded. The two-argument form solves the system as it is currently damped; the others first set
+the damping to `λ` (a multiple of the identity), or to `λ` times the diagonal `scaling` (Marquardt's form), which stays
+set until it is changed. On success the step, the negated solution, is in [`getstep`](@ref)`(data)` of the state
+returned; otherwise the step's contents are undefined. Each call counts as one linear solve in the result, and is
+timed. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 solvestep!!
 
 """
-    undamp!(data)
+    undamp!!(data) -> data
 
-Sets the system's damping to zero, so that [`predictedchange`](@ref) and [`curvature`](@ref) use the undamped model.
-The loop undamps after each iteration. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+Returns the state with the system's damping set to zero, so that [`predictedchange`](@ref) and [`curvature`](@ref)
+use the undamped model. The loop undamps after each iteration. Part of
+[`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 undamp!!
 
@@ -610,16 +626,17 @@ dampingfloor(::OptimizationInternal)
 """
     getgradient(data) -> AbstractVector{Float64}
 
-The gradient at the current point. Read-only for an iterator. Part of
-[`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+The gradient at the current point: an array, or a static vector (a value) for a static system. Read-only for an
+iterator. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 getgradient
 
 """
     getstep(data) -> AbstractVector{Float64}
 
-The step storage, which [`solvestep!`](@ref) writes. An iterator leaves the step it took here: the loop reads it after
-[`iterate!`](@ref). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+The step, which [`solvestep!!`](@ref) and [`setstep!!`](@ref) set: the storage of a mutable system's solution, or
+a value for a static system. An iterator leaves the step it took here: the loop reads it after
+[`iterate!!`](@ref). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 getstep
 
@@ -627,16 +644,19 @@ getstep
     setstep!!(f, data, vs...) -> data
 
 Returns the state with its step ([`getstep`](@ref)) set to `f` applied elementwise to the vectors `vs`, as
-`getstep(data) .= f.(vs...)` would set it, but written into the step's storage only when the linear system is a
-mutable one: for a static system the step is a value, and a new state is returned. The vectors may include
-`getstep(data)` itself. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+`getstep(data) .= f.(vs...)` would set it: written into the step's storage when the linear system is a mutable one,
+and a new value for a static system. The vectors may include `getstep(data)` itself. `f` should not be a closure over
+a variable the iterator reassigns (which Julia boxes, so that each call allocates): use a callable such as
+`Base.Fix2(*, a)`, or a `let`. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 setstep!!
 
 """
     similarstep(ls) -> AbstractVector{Float64}
 
-A new work vector like the step, for [`construct`](@ref) to allocate the iterator's data. Its contents are undefined.
+A work vector like the step, for [`construct`](@ref) to build the iterator's data: a new array (its contents
+undefined) for a mutable system, and a zero value (a static vector) for a static system. Work vectors are changed by
+the same kind of may-mutate operation as the step: written in place when they are arrays, rebuilt when they are values.
 Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 similarstep
@@ -645,7 +665,7 @@ similarstep
     predictedchange(data, s) -> Float64
 
 The change in cost the quadratic model predicts for the step `s`, `gᵀs + ½ sᵀHs`, on the undamped system (call
-[`undamp!`](@ref) first if the system is damped). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+[`undamp!!`](@ref) first if the system is damped). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 predictedchange
 
@@ -666,10 +686,11 @@ entry is `NaN`. Part of [`IteratorInterface`](@ref SecondOrderOptimization.Itera
 maxdiagonal
 
 """
-    getdiagonal!(out, data) -> out
+    getdiagonal!!(out, data) -> out
 
-Writes the undamped diagonal of the system's matrix (the squared column norms of `J` for a Jacobian system) into
-`out`, a vector like the step, and returns it. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+Returns the undamped diagonal of the system's matrix (the squared column norms of `J` for a Jacobian system): written
+into `out`, a work vector like the step, and `out` returned, when it is an array; a new value for a static system.
+Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 getdiagonal!!
 
@@ -681,22 +702,23 @@ The lowest cost the run has reached. Part of [`IteratorInterface`](@ref SecondOr
 getbestcost
 
 """
-    settrial!(data)
-    settrial!(data, s)
+    settrial!!(data) -> data
+    settrial!!(data, s) -> data
 
-Sets the trial point to the current point updated by the step `s`, [`getstep`](@ref)`(data)` by default. Part of
-[`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+Returns the state with the trial point set to the current point updated by the step `s`, [`getstep`](@ref)`(data)`
+by default. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 settrial!!
 
 """
-    trialcost!(data, f) -> Float64
-    trialcost!(tl::TrialLinearization, data, f, fdf!, likely::Bool) -> Float64
+    trialcost!!(data, f) -> (data, cost)
+    trialcost!!(tl::TrialLinearization, data, f, fdf!, likely::Bool) -> (tl, data, cost)
 
-The cost at the trial point. The first form evaluates `f`, counted and timed as a cost evaluation. The second, for an
-iterator that holds a [`TrialLinearization`](@ref) `tl`: if `likely` (the iterator expects to accept the trial point)
-and `tl` holds a spare system, the cost is computed by `fdf!`, linearizing at the trial point into the spare (counted
-and timed as a gradient evaluation), which is then ready for the next [`linearize!`](@ref); otherwise by `f`, as the
+The cost at the trial point, with the state (and the trial linearization) to use from then on. The first form
+evaluates `f`, counted and timed as a cost evaluation. The second, for an iterator that holds a
+[`TrialLinearization`](@ref) `tl`: if `likely` (the iterator expects to accept the trial point) and `tl` holds a
+spare system, the cost is computed by `fdf!`, linearizing at the trial point into the spare (counted and timed as a
+gradient evaluation), and the `tl` returned is ready for the next [`linearize!!`](@ref); otherwise by `f`, as the
 first form. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 trialcost!!
@@ -705,36 +727,38 @@ trialcost!!
     TrialLinearization(ls, callbackchangesstate::StaticBool)
 
 A component for an iterator's data that saves an evaluation: when the iterator expects its trial point to be
-accepted it linearizes there ([`trialcost!`](@ref) with `likely = true`), into a spare system, while computing the
-cost; the default [`linearize!`](@ref) then swaps that system in instead of linearizing again. Built in
-[`construct`](@ref), from its arguments. With `callbackchangesstate` true it holds no spare (the callback may change
-the point or the cost after the trial) and always evaluates `f`. The iterator returns it from
-[`triallinearization`](@ref), resets it in its [`reset!`](@ref) (`reset!(tl)`), and discards a trial it will not
-accept with [`discardtrial!`](@ref). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+accepted it linearizes there ([`trialcost!!`](@ref) with `likely = true`), into a spare system, while computing the
+cost; the iterator's [`linearize!!`](@ref), through `linearize!!(tl, data, fdf!)`, then swaps that system in instead
+of linearizing again. An immutable value: each function that changes it returns the new one, which the iterator
+keeps in its data. Built in [`construct`](@ref), from its arguments. With `callbackchangesstate` true it holds no
+spare (the callback may change the point or the cost after the trial) and always evaluates `f`. The iterator returns
+it from [`triallinearization`](@ref), resets it in its [`reset!!`](@ref) (`reset!!(tl)`), and discards a trial it
+will not accept with [`discardtrial!!`](@ref). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 TrialLinearization
 
 """
-    discardtrial!(tl::TrialLinearization)
+    discardtrial!!(tl::TrialLinearization) -> tl
 
-Marks the spare linearization as not ready: for a trial the iterator rejects, after a failed solve, and at the start
-of [`iterate!`](@ref). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+Returns the trial linearization marked as not ready: for a trial the iterator rejects, after a failed solve, and at
+the start of [`iterate!!`](@ref). Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 discardtrial!!
 
 """
-    linearizetrial!(data, fdf!) -> Float64
+    linearizetrial!!(data, fdf!) -> (data, cost)
 
-Linearizes the objective at the trial point into the current system, in place, and returns the cost there. Counted
-and timed as a gradient evaluation. For an iterator that always moves to its trial point: it then returns that cost
-from its own [`linearize!`](@ref) method. Part of [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
+Linearizes the objective at the trial point into the current system, and returns the state and the cost there.
+Counted and timed as a gradient evaluation. For an iterator that always moves to its trial point: it then returns
+that cost from its own [`linearize!!`](@ref) method. Part of
+[`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
 linearizetrial!!
 
 """
     LINSOLVER_FAILED
 
-The value [`iterate!`](@ref) returns when no linear solve succeeded: a `NaN` with its own bit pattern, which the loop
+The cost [`iterate!!`](@ref) returns when no linear solve succeeded: a `NaN` with its own bit pattern, which the loop
 recognises (compared with `===`) and stops on, with `TERMINATION_LINSOLVER_FAILED`. Part of
 [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).
 """
@@ -743,7 +767,7 @@ LINSOLVER_FAILED
 """
     NO_STEP
 
-The value [`iterate!`](@ref) returns when no finite step could be formed (dogleg, when the curvature along the
+The cost [`iterate!!`](@ref) returns when no finite step could be formed (dogleg, when the curvature along the
 gradient is not finite), having set neither a trial point nor a step: a `NaN` with its own bit pattern, which the loop
 recognises (compared with `===`) and stops on at once, with `TERMINATION_COST_NAN`, before the callback and the step
 tests. A `NaN` cost at a trial point the iterator did set is returned as itself, not as `NO_STEP`. Part of

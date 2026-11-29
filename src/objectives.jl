@@ -34,6 +34,8 @@ An objective given by its cost and by its gradient and Hessian, for [`optimize`]
 - `f(x) -> cost` returns the scalar cost at `x`.
 - `fdf!(g, H, x) -> cost` writes the gradient into `g` and the Hessian into `H` (both arrive
   zeroed), and returns the cost at `x`.
+  Or, for a static problem, `ValueLinearization(fdf)`, with `fdf(x) -> (cost, g, H)` returning them as values (see
+  [`ValueLinearization`](@ref)).
 - `H` is the Hessian prototype: `nothing` (a static or dense system sized from `x0`), a `Matrix`,
   an `MMatrix`, a `SparseMatrixCSC`, or another package's prototype for which that package implements
   DampedLinearSolve's linear-system contract (a `SchurBlockHessian`, for Schur-complement elimination).
@@ -60,8 +62,11 @@ An objective given by its cost and by its gradient and Hessian, for [`optimize`]
   prototype's, so an `fdf!` that writes by precomputed `nzval` positions of its own prototype
   would write to the wrong entries. Writing through `H[i, j]` works either way.
 - **Which matrix holds the final Hessian.** `fdf!` writes into the linear system's own matrix.
-  That is the prototype itself for a `Matrix`, `MMatrix` or a sparse matrix with every
-  diagonal entry stored, and a copy otherwise. With a reused `workspace`, the matrix is the one
+  That is the prototype itself for a `Matrix` or a sparse matrix with every diagonal entry stored,
+  and a copy otherwise. A static system (`H = nothing` with a static `x0`, or a static prototype such
+  as an `MMatrix`) is a value: `fdf!` is handed static arrays of the optimizer's own (an `MVector`
+  and an `MMatrix`, zeroed), whose values are passed on, and the prototype is never written. For
+  a static problem the linearization can also be given as values: see [`ValueLinearization`](@ref). With a reused `workspace`, the matrix is the one
   from the call that built the workspace: an objective whose `H` is a different object of the
   same type and size (or, for a sparse `H`, the same pattern) reuses the cached system, and its
   `H` is left untouched.

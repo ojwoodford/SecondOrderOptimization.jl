@@ -44,11 +44,12 @@ using SecondOrderOptimization: OptimizationInternal, DoglegData   # internal nam
     # Test dogleg step interpolation directly
     ls = SecondOrderOptimization.makehessiansystem(static(2), :auto)
     dd = DoglegData(ls)
-    dd.trustradius = 1.2 # Forces alpha (~1.014) < trustradius (1.2) < newton_norm (~1.414)
+    # trustradius 1.2 forces alpha (~1.014) < trustradius (1.2) < newton_norm (~1.414)
+    dd = DoglegData(1.2, dd.maxtrustradius, dd.cauchy, dd.newton, dd.tl, dd.restricted)
     data = OptimizationInternal(ls, @SVector([0.0, 0.0]), SecondOrderOptimization.Stats())
-    cost0 = SecondOrderOptimization.computelinearization!(data, aniso_fdf!, data.variables)
-    data.bestcost = cost0
-    cost1 = SecondOrderOptimization.iterate!(dd, data, aniso_cost, aniso_fdf!, OptimizationOptions(iterator=:dogleg))
+    data, cost0 = SecondOrderOptimization.computelinearization!!(data, aniso_fdf!, data.variables)
+    data = SecondOrderOptimization.withfield(data, Val(:bestcost), cost0)
+    dd, data, cost1 = SecondOrderOptimization.iterate!!(dd, data, aniso_cost, aniso_fdf!, OptimizationOptions(iterator=:dogleg))
     step = SecondOrderOptimization.getx(data.linsystem)
     # The step must have norm exactly equal to trustradius (1.2) before potential expansion
     @test isapprox(norm(step), 1.2; atol=1e-6)
@@ -127,14 +128,14 @@ using SecondOrderOptimization: OptimizationInternal, DoglegData   # internal nam
     allocs = dogleg_allocs(x0_stat, HessianObjective(quad_cost, quad_fdf!), opts_stat, ws)
     @test allocs == 0
 
-    # 5. DoglegData constructors and reset!
+    # 5. DoglegData constructors and reset!!
     ls_s = SecondOrderOptimization.hessian_linearsystem(x0_stat, nothing, :auto)
     dd1 = DoglegData(ls_s)
     @test dd1.trustradius == 0.0
     @test dd1.maxtrustradius == 1e10
     dd2 = DoglegData(ls_s, 100.0)
     @test dd2.maxtrustradius == 100.0
-    dd1.trustradius = 50.0
-    SecondOrderOptimization.reset!(dd1)
+    dd1 = DoglegData(50.0, dd1.maxtrustradius, dd1.cauchy, dd1.newton, dd1.tl, dd1.restricted)
+    dd1 = SecondOrderOptimization.reset!!(dd1)
     @test dd1.trustradius == 0.0
 end

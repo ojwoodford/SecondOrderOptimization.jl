@@ -36,9 +36,9 @@ const SOO = SecondOrderOptimization
             GC.gc()
             xw .= 0.1
             res = optimize!(xw, obj, opts; workspace = ws)
-            lsw = ws.data[1].linsystem
+            lsw = ws.data.data.linsystem
             @test isconverged(res) && res.linearsolves > 0
-            @test res.optimizeallocations == res.linearsolves * tp6_allocations(ws.data[1].linsystem, 0.3, nothing)
+            @test res.optimizeallocations == res.linearsolves * tp6_allocations(ws.data.data.linsystem, 0.3, nothing)
         end
     end
 
@@ -92,15 +92,15 @@ const SOO = SecondOrderOptimization
         p = TP3Problem(tp3_structure())
         opts = OptimizationOptions()
         ws = OptimizationWorkspace(fill(0.1, p.lay.n), tp3_objective(p, Matrix{Float64}), opts)
-        data = ws.data[1]        # (the loop may swap the main and trial systems, so compare the data)
+        cache = ws.data          # (the loop may swap the main and trial systems, and its state is a value: compare what caches it)
         x, res = optimize(fill(0.1, p.lay.n), tp3_objective(p, Matrix{Float64}), opts; workspace = ws)
-        @test ws.data[1] === data && isconverged(res)
+        @test ws.data === cache && isconverged(res)
         p2 = TP3Problem(tp3_structure(; under = true))
         wsany = OptimizationWorkspace()
         optimize(fill(0.1, p.lay.n), tp3_objective(p, Matrix{Float64}), opts; workspace = wsany)
-        data1 = wsany.data[1]
+        cache1 = wsany.data
         optimize(fill(0.1, p2.lay.n), tp3_objective(p2, Matrix{Float64}), opts; workspace = wsany)
-        @test wsany.data[1] !== data1
+        @test wsany.data !== cache1
     end
     @testset "LM with :lsmr takes :qr's iterations on a badly scaled problem (LP1): $RT, :$it" for RT in keys(TP3_SOLVERS), it in (:levenbergmarquardt, :levenbergmarquardt_dtd)
         p = tp3_scaled_problem()

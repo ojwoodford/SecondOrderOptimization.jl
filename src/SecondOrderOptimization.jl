@@ -65,8 +65,8 @@ include("docstrings.jl")
 """
     SecondOrderOptimization.IteratorInterface
 
-The interface for writing an iterator: the methods an iterator defines (`iteratorname`, `construct`, `reset!`,
-`iterate!`, and optionally `restrictedstep`, `triallinearization` and `linearize!`), and the functions it calls on the loop's state
+The interface for writing an iterator: the methods an iterator defines (`iteratorname`, `construct`, `reset!!`,
+`iterate!!`, and optionally `restrictedstep`, `triallinearization` and `linearize!!`), and the functions it calls on the loop's state
 `data`; and `check_iterator`, which checks an iterator against the contract. See the manual's page on the iterator
 interface.
 """

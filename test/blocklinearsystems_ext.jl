@@ -92,7 +92,7 @@ end
         @test occursin("SchurBlockHessian{Float32}", sprint(showerror, err))
         H32 = to_eltype(Float32, kind === :dense ? dense_schur_matrix(p) : sparse_schur_matrix(p))
         ws = OptimizationWorkspace(zeros(n), HessianObjective(x -> 0.0, (g, Hs, x) -> 0.0; H = H32), OptimizationOptions(; linsolver = :ldl))
-        @test SecondOrderOptimization.systemeltype(ws.data[1].linsystem) === Float32   # DampedLinearSolve's, through SecondOrderOptimization
+        @test SecondOrderOptimization.systemeltype(ws.data.data.linsystem) === Float32   # DampedLinearSolve's, through SecondOrderOptimization
     end
 end
 
@@ -274,8 +274,8 @@ end
             for ccs in (True(), False())
                 lmd = SecondOrderOptimization.construct(static(:levenbergmarquardt_dtd), ls, ccs)
                 lmd_ref = SecondOrderOptimization.construct(static(:levenbergmarquardt_dtd), ref, ccs)
-                SecondOrderOptimization.updatescaling!(lmd, SecondOrderOptimization.OptimizationInternal(ls, zeros(n)))
-                SecondOrderOptimization.updatescaling!(lmd_ref, SecondOrderOptimization.OptimizationInternal(ref, zeros(n)))
+                lmd = SecondOrderOptimization.updatescaling!!(lmd, SecondOrderOptimization.OptimizationInternal(ls, zeros(n)))
+                lmd_ref = SecondOrderOptimization.updatescaling!!(lmd_ref, SecondOrderOptimization.OptimizationInternal(ref, zeros(n)))
                 @test all(isfinite, lmd.scaling)
                 @test lmd.scaling == lmd_ref.scaling
                 @test lmd.lambda == lmd_ref.lambda

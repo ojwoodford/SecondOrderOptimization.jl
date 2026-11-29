@@ -72,7 +72,7 @@ tp1_run(x, obj, opts, ws) = (x .= (1.0, 0.0); optimize!(x, obj, opts; workspace 
             tp1_run(x, obj, opts, ws)
             GC.gc()   # pending finalizers (SuiteSparse objects of earlier tests) would count as allocations
             res = tp1_run(x, obj, opts, ws)
-            k = tp1_allocations(ws.data[1].linsystem, 1.0)
+            k = tp1_allocations(ws.data.data.linsystem, 1.0)
             @test isconverged(res) && res.linearsolves > 0
             @test res.initallocations == 0
             @test res.optimizeallocations == res.linearsolves * k
@@ -98,20 +98,20 @@ tp1_run(x, obj, opts, ws) = (x .= (1.0, 0.0); optimize!(x, obj, opts; workspace 
         opts = OptimizationOptions()
         P = sparse(1.0I, 2, 2)
         ws = OptimizationWorkspace([1.0, 2.0], JacobianObjective(f, rj!, P), opts)
-        sys = ws.data[1].linsystem
+        sys = ws.data.data.linsystem
         x, res = optimize([1.0, 2.0], JacobianObjective(f, rj!, copy(P)), opts; workspace = ws)
-        @test ws.data[1].linsystem === sys && isconverged(res) && norm(x) < 1e-12
+        @test ws.data.data.linsystem === sys && isconverged(res) && norm(x) < 1e-12
         P2 = sparse([1.0 1.0; 0.0 1.0])
         rj2!(r, J, x) = (r .= x; nonzeros(J) .= (1.0, 0.0, 1.0); f(x))
         x, res = optimize([1.0, 2.0], JacobianObjective(f, rj2!, P2), opts; workspace = ws)
-        @test ws.data[1].linsystem !== sys && isconverged(res)
+        @test ws.data.data.linsystem !== sys && isconverged(res)
         # and a sparse Jacobian's workspace is not reused for a sparse Hessian of the same pattern
         # (an untyped workspace, which can hold either)
         wsany = OptimizationWorkspace()
         optimize([1.0, 2.0], JacobianObjective(f, rj!, sparse(1.0I, 2, 2)), opts; workspace = wsany)
-        @test wsany.data[1].linsystem isa DampedLinearSolve.SparseJacobianLinearSystem
+        @test wsany.data.data.linsystem isa DampedLinearSolve.SparseJacobianLinearSystem
         fdf!(gr, H, x) = (gr .= x; H[1, 1] = H[2, 2] = 1.0; f(x))
         x, res = optimize([1.0, 2.0], HessianObjective(f, fdf!; H = sparse(1.0I, 2, 2)), opts; workspace = wsany)
-        @test wsany.data[1].linsystem isa DampedLinearSolve.SparseLinearSystem && isconverged(res)
+        @test wsany.data.data.linsystem isa DampedLinearSolve.SparseLinearSystem && isconverged(res)
     end
 end

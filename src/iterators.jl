@@ -5,7 +5,7 @@ zerostep(_) = 0.0
 getgrad(ls) = getb(ls)
 
 # An iterator exists if it has a display name: each iterator defines `iteratorname` beside its
-# `construct`, `reset!` and `iterate!`. The names accepted are found from those methods.
+# `construct`, `reset!!` and `iterate!!`. The names accepted are found from those methods.
 iteratorname(::StaticSymbol) = nothing
 iteratorname(s::Symbol) = iteratorname(static(s))
 
@@ -66,7 +66,7 @@ end
 restrictedstep(iteratedata) = false   # COV_EXCL_LINE: runs (test/edgepaths.jl), but a constant-result method is called without running its body, so coverage never counts it
 
 # Newton optimization: a step is restricted when its solve needed a diagonal shift. With callbackchangesstate = false
-# Newton always moves to its trial point, so it linearizes there at once (`linearizetrial!`) and its `linearize!`
+# Newton always moves to its trial point, so it linearizes there at once (`linearizetrial!!`) and its `linearize!!`
 # returns that cost; otherwise it evaluates the cost alone.
 struct NewtonData{R <: StaticBool}
     cost::Float64         # the cost at the last trial point, when relinearizing
@@ -296,7 +296,7 @@ end
 struct MarquardtData{T, L} <: LevMarData
     lambda::Float64
     scaling::T
-    diag::T               # the undamped diagonal, written by `getdiagonal!` for `updatescaling!`
+    diag::T               # the undamped diagonal, returned by `getdiagonal!!` in `updatescaling!!`
     tl::TrialLinearization{L}
     restricted::Bool
 end

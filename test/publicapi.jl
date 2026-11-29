@@ -27,6 +27,7 @@ const PUBLIC_API = sort([
     :TERMINATION_STEP_INF,
     :TERMINATION_STEP_NAN,
     :TERMINATION_STEP_SIZE,
+    :ValueLinearization,
     :isconverged,
     :nullcallback,
     :optimize,

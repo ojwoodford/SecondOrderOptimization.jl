@@ -48,16 +48,15 @@ end
     @test SOO.restrictedstep(Base.inferencebarrier(GradientDescentData(1.0))) === false   # the fixture's type
 end
 
-@testset "reset! with x0 the workspace's best point swaps it in" begin
+@testset "reset!! with x0 the workspace's best point swaps it in" begin
     cost(x) = 0.5 * sum(abs2, x .- 1)
     fdf!(g, H, x) = (g .= x .- 1; H .= Matrix(1.0I, 2, 2); cost(x))
     ws = OptimizationWorkspace([0.0, 0.0], HessianObjective(cost, fdf!))
-    data = something(ws.data)[1]
+    data = something(ws.data).data
     best = [0.5, 0.5]
     oldvariables = data.variables
-    data.varbest = best
-    data.varbestvalid = true
-    SOO.reset!(data, best, SOO.Stats())
+    data = SOO.withfield(SOO.withfield(data, Val(:varbest), best), Val(:varbestvalid), true)
+    data = SOO.reset!!(data, best, SOO.Stats())
     @test data.variables === best
     @test data.varbest === oldvariables
     @test data.varbest == best   # synced to x0
