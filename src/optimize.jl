@@ -76,8 +76,8 @@ end
 # What a run with a reused workspace must set up before it starts: for a JacobianObjective, the
 # Jacobian storage (see `initjacobian!`)
 initlinearization!(cached, obj::HessianObjective) = nothing
-function initlinearization!(cached::Tuple, obj::JacobianObjective)
-    data, iteratedata = cached
+function initlinearization!(cached::RunCache, obj::JacobianObjective)
+    data, iteratedata = cached.data, cached.itdata
     initjacobian!(data.linsystem, obj.J)
     initjacobian!(trialsystem(iteratedata), obj.J)
     return nothing
@@ -133,27 +133,53 @@ function optimize_internal!(x, obj::AnyObjective, options::OptimizationOptions, 
         data = OptimizationInternal(ls, x, startstats, options.collectstats, linearizer(obj))
         iteratedata = construct(options.iterator, ls, options.callbackchangesstate)
         if !isnothing(workspace)
-            storeworkspace!(workspace, cachekey(x, options, structure), (data, iteratedata))
+            cache = RunCache(data, iteratedata)
+            storeworkspace!(workspace, cachekey(x, options, structure), cache)
+            if workspace.data === cache
+                xr, result, data, iteratedata = run_optimize!(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
+                cache.data = data
+                cache.itdata = iteratedata
+                return xr::typeof(x), result::OptimizationResult
+            end
         end
-        return run_optimize!(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
+        return run_optimize(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
     end
 end
 
-function run_cached_optimize!(cached::Tuple{D, ID}, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB, startstats::Stats) where {D, ID, F, FDF, CB}
-    data, iteratedata = cached
-    data = reset!!(data, x, startstats)
-    iteratedata = reset!!(iteratedata)
-    return run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+# A run on a workspace: its state is built round what the workspace caches, and what the run leaves (the systems after
+# a swap, a best-point buffer it allocated) is cached again, so that the next run allocates nothing
+function run_cached_optimize!(cached::RunCache, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB, startstats::Stats) where {F, FDF, CB}
+    data = reset!!(cached.data, x, startstats)
+    iteratedata = reset!!(cached.itdata)
+    xr, result, data, iteratedata = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+    cached.data = data
+    cached.itdata = iteratedata
+    return xr::typeof(x), result::OptimizationResult
+end
+function run_optimize(data, iteratedata, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {F, FDF, CB}
+    xr, result, _, _ = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+    return xr::typeof(x), result::OptimizationResult
 end
 
+# Runs the loop, writes the solution into `x` (rebuilt when immutable), and returns `(x, result, data, iteratedata)`:
+# the final state with its buffers chosen so that none of them is `x`, for a workspace to cache. Where the system's
+# type is known only at run time (a static Jacobian system's size), the state's is too, so the callers assert the types
+# of what they return: `x`'s own, and an `OptimizationResult`.
 function run_optimize!(data::D, iteratedata::ID, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
     data = withfield(data, Val(:init), snapshot(data))
     data, iteratedata, converged = optimizeloop!!(data, iteratedata, f, fdf!, options, callback)
     data = withfield(data, Val(:optimize), snapshot(data))
     if data.variables !== x
         x = syncvars!(x, data.variables)
+        if data.varnext === x
+            data = withfield(data, Val(:varnext), data.variables)
+        end
+        if data.varbestvalid && data.varbest === x
+            data = withfield(data, Val(:varbest), data.variables)
+        end
+        data = withfield(data, Val(:variables), x)
     end
-    return x, OptimizationResult(data, converged, dynamic(options.iterator))
+    return x, OptimizationResult(data, converged, dynamic(options.iterator)), data, iteratedata
 end
 
 # A callback returned a cost other than the one it was given, which only a callback that changes the

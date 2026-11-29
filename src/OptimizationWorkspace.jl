@@ -1,3 +1,11 @@
+# What a workspace caches of a run: the loop's state and the iterator's data, as the last run left them. They hold what
+# owns storage (a mutable system and its trial copy, the iterator's arrays, the variable buffers), which the next run's
+# state is built round; for a static system they are values.
+mutable struct RunCache{D, ID}
+    data::D
+    itdata::ID
+end
+
 mutable struct OptimizationWorkspace{K, D}
     key::Union{Nothing, K}
     data::Union{Nothing, D}
@@ -112,5 +120,6 @@ function OptimizationWorkspace(x0, obj::Union{HessianObjective, JacobianObjectiv
     data = OptimizationInternal(ls, x0, startstats, options.collectstats, linearizer(obj))
     iteratedata = construct(options.iterator, ls, options.callbackchangesstate)
     key = cachekey(x0, options, objective_structure(obj))
-    return OptimizationWorkspace{typeof(key), Tuple{typeof(data), typeof(iteratedata)}}(key, (data, iteratedata))
+    cache = RunCache(data, iteratedata)
+    return OptimizationWorkspace{typeof(key), typeof(cache)}(key, cache)
 end
