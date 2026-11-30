@@ -6,8 +6,10 @@
 struct TrialLinearization{L}
     trial::L          # the spare linear system, or nothing
     cost::Float64     # the cost at the trial point, when ready
-    ready::Bool       # whether `trial` holds the linearization at the trial point the loop will move to
+    ready::WordFlag   # whether `trial` holds the linearization at the trial point the loop will move to
+    TrialLinearization{L}(trial, cost, ready) where {L} = new{L}(trial, cost, ready)
 end
+TrialLinearization(trial::L, cost, ready) where {L} = TrialLinearization{L}(trial, cost, ready)
 TrialLinearization(ls, ::True) = TrialLinearization{Nothing}(nothing, NaN, false)
 TrialLinearization(ls, ::False) = TrialLinearization(copy_structure(ls), NaN, false)
 
@@ -44,7 +46,7 @@ end
     return tl, data, cost
 end
 @inline function linearize!!(tl::TrialLinearization, data, fdf!::FDF) where FDF
-    if !tl.ready
+    if !isset(tl.ready)
         data, cost = computelinearization!!(data, fdf!, data.variables)
         return tl, data, cost
     end

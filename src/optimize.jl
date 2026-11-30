@@ -185,7 +185,7 @@ function run_optimize!(data::D, iteratedata::ID, x, f::F, fdf!::FDF, options::Op
         if data.varnext === x
             data = withfield(data, Val(:varnext), data.variables)
         end
-        if data.varbestvalid && data.varbest === x
+        if isset(data.varbestvalid) && data.varbest === x
             data = withfield(data, Val(:varbest), data.variables)
         end
         data = withfield(data, Val(:variables), x)
@@ -266,7 +266,7 @@ end
             highsince = max(highsince, cost)
             if !rose     # the first rise since the best cost: keep the best point
                 rose = true
-                if !data.varbestvalid
+                if !isset(data.varbestvalid)
                     data = withfield(withfield(data, Val(:varbest), copyvars(data.variables)), Val(:varbestvalid), true)
                 else
                     data = swapvars(data, Val(:variables), Val(:varbest))

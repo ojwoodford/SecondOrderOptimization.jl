@@ -64,6 +64,17 @@ end
     data, ref, fdf! = ii_state(mkx(), obj)
     ls = data.linsystem
     byvalue = fillsbyvalue(ls) === SOO.True()
+    # A state held by value has no padding: its flags are full words (Julia 1.13 copies a Bool's padding through memory
+    # each time the state is rebuilt)
+    nopadding(x) = sizeof(x) == sum(sizeof, fieldtypes(typeof(x)))
+    if isbits(data)
+        @test nopadding(data)
+        for it in (:newton, :dogleg, :levenbergmarquardt, :levenbergmarquardt_dtd), changes in (true, false)
+            o = OptimizationOptions(; iterator = it, callbackchangesstate = changes)
+            itdata = II.construct(o.iterator, ls, o.callbackchangesstate)
+            @test isbits(itdata) && nopadding(itdata) && (!(hasproperty(itdata, :tl)) || nopadding(itdata.tl))
+        end
+    end
     v = [0.3, -0.7]
     @testset "the read-only functions" begin
         @test II.getgradient(data) === getb(ls)

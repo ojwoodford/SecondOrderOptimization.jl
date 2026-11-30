@@ -36,6 +36,7 @@ export IteratorInterface
 include("utils.jl")
 include("stats.jl")
 include("maymutate.jl")
+include("flag.jl")
 
 # The rule for a static system, decided from the variables (the systems are DampedLinearSolve's)
 include("staticrule.jl")

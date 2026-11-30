@@ -70,13 +70,14 @@ restrictedstep(iteratedata) = false   # COV_EXCL_LINE: runs (test/edgepaths.jl),
 # returns that cost; otherwise it evaluates the cost alone.
 struct NewtonData{R <: StaticBool}
     cost::Float64         # the cost at the last trial point, when relinearizing
-    restricted::Bool
+    restricted::WordFlag
     relinearize::R
+    NewtonData(cost, restricted, relinearize::R) where {R <: StaticBool} = new{R}(cost, restricted, relinearize)
 end
 iteratorname(::StaticSymbol{:newton}) = "Newton"
 construct(::StaticSymbol{:newton}, ls, callbackchangesstate::StaticBool) = NewtonData(0.0, false, !callbackchangesstate)
 reset!!(nd::NewtonData) = NewtonData(nd.cost, false, nd.relinearize)
-restrictedstep(nd::NewtonData) = nd.restricted
+restrictedstep(nd::NewtonData) = isset(nd.restricted)
 
 @inline function iterate!!(nd::NewtonData, data, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
     data, ok, restricted = newtonstep!!(data, options, 30)
@@ -99,7 +100,9 @@ struct DoglegData{T, L}
     cauchy::T
     newton::T
     tl::TrialLinearization{L}   # the trial linearization, reused when the trial point is accepted
-    restricted::Bool            # the step returned was not the full Newton point of an unshifted solve
+    restricted::WordFlag        # the step returned was not the full Newton point of an unshifted solve
+    DoglegData(trustradius, maxtrustradius, cauchy::T, newton::T, tl::TrialLinearization{L}, restricted) where {T, L} =
+        new{T, L}(trustradius, maxtrustradius, cauchy, newton, tl, restricted)
 end
 
 DoglegData(ls, maxtrustradius::Float64 = 1e10, callbackchangesstate::StaticBool = True()) =
@@ -108,7 +111,7 @@ DoglegData(ls, maxtrustradius::Float64 = 1e10, callbackchangesstate::StaticBool 
 iteratorname(::StaticSymbol{:dogleg}) = "Dogleg"
 construct(::StaticSymbol{:dogleg}, ls, callbackchangesstate::StaticBool) = DoglegData(ls, 1e10, callbackchangesstate)
 reset!!(dd::DoglegData) = DoglegData(0.0, dd.maxtrustradius, dd.cauchy, dd.newton, reset!!(dd.tl), false)
-restrictedstep(dd::DoglegData) = dd.restricted
+restrictedstep(dd::DoglegData) = isset(dd.restricted)
 triallinearization(dd::DoglegData) = dd.tl
 
 @inline function iterate!!(dd::DoglegData, data, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
@@ -262,7 +265,8 @@ abstract type LevMarData end
 struct LevenbergData{L} <: LevMarData
     lambda::Float64
     tl::TrialLinearization{L}
-    restricted::Bool      # the damping term exceeded the curvature term along the accepted step
+    restricted::WordFlag  # the damping term exceeded the curvature term along the accepted step
+    LevenbergData(lambda, tl::TrialLinearization{L}, restricted) where {L} = new{L}(lambda, tl, restricted)
 end
 iteratorname(::StaticSymbol{:levenbergmarquardt}) = "Levenberg-Marquardt"
 construct(::StaticSymbol{:levenbergmarquardt}, ls, callbackchangesstate::StaticBool) = LevenbergData(0.0, TrialLinearization(ls, callbackchangesstate), false)
@@ -298,7 +302,8 @@ struct MarquardtData{T, L} <: LevMarData
     scaling::T
     diag::T               # the undamped diagonal, returned by `getdiagonal!!` in `updatescaling!!`
     tl::TrialLinearization{L}
-    restricted::Bool
+    restricted::WordFlag
+    MarquardtData(lambda, scaling::T, diag::T, tl::TrialLinearization{L}, restricted) where {T, L} = new{T, L}(lambda, scaling, diag, tl, restricted)
 end
 iteratorname(::StaticSymbol{:levenbergmarquardt_dtd}) = "Levenberg-Marquardt (D'D scaling)"
 construct(::StaticSymbol{:levenbergmarquardt_dtd}, ls, callbackchangesstate::StaticBool) =
@@ -340,7 +345,7 @@ scalingfloor(::Type{T}) where T = Float64(eps(T))^(1 / 2)
     return total
 end
 
-restrictedstep(lmd::LevMarData) = lmd.restricted
+restrictedstep(lmd::LevMarData) = isset(lmd.restricted)
 triallinearization(lmd::LevMarData) = lmd.tl
 
 # Whether the damping term exceeds the curvature term along an accepted step s, λ·sᵀDs > sᵀHs.

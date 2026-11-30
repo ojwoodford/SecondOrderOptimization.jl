@@ -270,7 +270,7 @@ struct OptimizationInternal{LSType, VarType, C <: StaticBool, S}
     variables::VarType
     varnext::VarType
     varbest::VarType
-    varbestvalid::Bool
+    varbestvalid::WordFlag
     # Storage the adapter fills when an in-place `fdf!` meets a value system (iteratorinterface.jl), or nothing: owned
     # by the state, so that a linearization allocates nothing whether or not `fdf!` is inlined
     scratch::S
@@ -304,13 +304,13 @@ function reset!!(data::OptimizationInternal{L, V, C, S}, x0, startstats) where {
     variables, varnext, varbest = data.variables, data.varnext, data.varbest
     if x0 === varnext
         variables, varnext = varnext, variables
-    elseif data.varbestvalid && x0 === varbest
+    elseif isset(data.varbestvalid) && x0 === varbest
         variables, varbest = varbest, variables
     else
         variables = x0
     end
     varnext = syncvars!(varnext, x0)
-    varbest = data.varbestvalid ? syncvars!(varbest, x0) : x0
+    varbest = isset(data.varbestvalid) ? syncvars!(varbest, x0) : x0
     return OptimizationInternal{L, V, C, S}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(), TimeCounter(), 0,
                                             data.linsystem, variables, varnext, varbest, data.varbestvalid, data.scratch)
 end
