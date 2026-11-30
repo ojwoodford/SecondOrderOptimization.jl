@@ -364,6 +364,22 @@ triallinearization(lmd::LevMarData) = lmd.tl
     return clamp(1.0 - (2.0 * q - 1.0)^3, 0.1, 2.0)
 end
 
+# The reduction in cost the damped model predicts for its own step s, (λ·sᵀDs − gᵀs)/2
+@inline lm_predicted(lmd, λ, gradient, step) = 0.5 * (λ * dampingnorm(lmd, step) - fast_dot(gradient, step))
+
+# Whether a trial that raised the cost changes nothing by the loop's own tests: the rise and the reduction the model
+# predicted are both below the cost-change tolerances (`reldcost`, `absdcost`), so the loop stops on this rise, keeping
+# the best point. The iterator returns such a trial, instead of raising the damping again, once a retry has cost
+# exactly what the trial before it did: the damping is not yet moving the trial point, and the sign of the change is
+# rounding. At a converged minimum that happened in about three runs in ten, and the retries then spent a solve and a
+# cost each, up to 11, until the step fell below `dstep`, where the loop stopped on the rise all the same. One retry is
+# kept because on an ill-conditioned system the first, least damped solve can be inaccurate, with a small rise and a
+# small prediction, and the next, more damped one makes real progress; its cost differs. No threshold of its own.
+@inline function lm_nochange(lmd, λ, gradient, step, cost, best, options)
+    tol = max(options.reldcost * abs(best), options.absdcost)
+    return cost - best < tol && lm_predicted(lmd, λ, gradient, step) < tol
+end
+
 @inline function iterate!!(levmardata::LevMarData, data, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
     @assert levmardata.lambda >= 0.0
     gradient = getgradient(data)
@@ -371,6 +387,7 @@ end
     λ = levmardata.lambda
     mu = 2.0
     tl = discardtrial!!(levmardata.tl)
+    rejectedcost = NaN   # the cost of the trial last rejected
     firsttrial = true
     inner_iters = 0
     while true
@@ -395,10 +412,11 @@ end
         step_sz = maximum(abs, step)::Float64   # finite: the solve succeeded
         data = settrial!!(data)
         # On the first trial, linearize at the trial point too if the step is likely to be accepted
-        likely = firsttrial && 0.5 * (λ * dampingnorm(levmardata, step) - fast_dot(gradient, step)) >= abs(getbestcost(data)) * options.reldcost
+        likely = firsttrial && lm_predicted(levmardata, λ, gradient, step) >= abs(getbestcost(data)) * options.reldcost
         tl, data, cost_ = trialcost!!(tl, data, f, fdf!, likely)
         firsttrial = false
-        if cost_ <= getbestcost(data) || !(step_sz >= options.dstep) || inner_iters > 100 || λ > 1e16
+        if cost_ <= getbestcost(data) || (cost_ === rejectedcost && lm_nochange(levmardata, λ, gradient, step, cost_, getbestcost(data), options)) ||
+                !(step_sz >= options.dstep) || inner_iters > 100 || λ > 1e16
             data = undamp!!(data)
             restricted = false
             if cost_ <= getbestcost(data)
@@ -408,6 +426,7 @@ end
             end
             return withlm(levmardata, λ, tl, restricted), data, cost_
         end
+        rejectedcost = cost_
         tl = discardtrial!!(tl)
         λ *= mu
         mu *= 2.0
