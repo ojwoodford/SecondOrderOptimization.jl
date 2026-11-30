@@ -135,34 +135,45 @@ function optimize_internal!(x, obj::AnyObjective, options::OptimizationOptions, 
         if !isnothing(workspace)
             cache = RunCache(data, iteratedata)
             storeworkspace!(workspace, cachekey(x, options, structure), cache)
-            if workspace.data === cache
-                xr, result, data, iteratedata = run_optimize!(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
-                cache.data = data
-                cache.itdata = iteratedata
-                return xr::typeof(x), result::OptimizationResult
-            end
+            workspace.data === cache && return run_first_cached!(cache, data, iteratedata, x, obj.f, linearizer(obj), options, callback)
         end
         return run_optimize(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
     end
 end
 
-# A run on a workspace: its state is built round what the workspace caches, and what the run leaves (the systems after
-# a swap, a best-point buffer it allocated) is cached again, so that the next run allocates nothing
+# A run on a workspace: its state is built round what the workspace caches. Of what the run leaves, only the variable
+# buffers are cached again (a best-point buffer allocated in the run is there for the next run); everything else that
+# owns storage (a mutable system and its trial copy, the iterators' arrays) is the same object the cache holds, and
+# values (a static system, static variables) are rebuilt by `reset!!`, so they need not come back from the run
 function run_cached_optimize!(cached::RunCache, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB, startstats::Stats) where {F, FDF, CB}
     data = reset!!(cached.data, x, startstats)
     iteratedata = reset!!(cached.itdata)
-    xr, result, data, iteratedata = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
-    cached.data = data
-    cached.itdata = iteratedata
+    xr, result, buffers = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+    cachebuffers!(cached, buffers)
+    return xr::typeof(x), result::OptimizationResult
+end
+# The first run on a new workspace, out of line, so that the entry point's common path (a reused workspace) stays small
+@noinline function run_first_cached!(cache::RunCache, data, iteratedata, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {F, FDF, CB}
+    xr, result, buffers = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+    cachebuffers!(cache, buffers)
     return xr::typeof(x), result::OptimizationResult
 end
 function run_optimize(data, iteratedata, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {F, FDF, CB}
-    xr, result, _, _ = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+    xr, result, _ = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
     return xr::typeof(x), result::OptimizationResult
 end
+# The variable buffers a run leaves, for the cache: nothing when the variables are values (nothing to keep), so that the
+# run's final state need not outlive its loop
+runbuffers(data::OptimizationInternal{L, V}) where {L, V} = isbitstype(V) ? nothing : (data.varnext, data.varbest, data.varbestvalid)
+cachebuffers!(cached::RunCache, ::Nothing) = cached
+function cachebuffers!(cached::RunCache, (varnext, varbest, varbestvalid))
+    d = cached.data
+    cached.data = withfield(withfield(withfield(d, Val(:varnext), varnext), Val(:varbest), varbest), Val(:varbestvalid), varbestvalid)
+    return cached
+end
 
-# Runs the loop, writes the solution into `x` (rebuilt when immutable), and returns `(x, result, data, iteratedata)`:
-# the final state with its buffers chosen so that none of them is `x`, for a workspace to cache. Where the system's
+# Runs the loop, writes the solution into `x` (rebuilt when immutable), and returns `(x, result, buffers)`: the variable
+# buffers of the final state, chosen so that none of them is `x`, for a workspace to cache (`runbuffers`). Where the system's
 # type is known only at run time (a static Jacobian system's size), the state's is too, so the callers assert the types
 # of what they return: `x`'s own, and an `OptimizationResult`.
 function run_optimize!(data::D, iteratedata::ID, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
@@ -179,7 +190,7 @@ function run_optimize!(data::D, iteratedata::ID, x, f::F, fdf!::FDF, options::Op
         end
         data = withfield(data, Val(:variables), x)
     end
-    return x, OptimizationResult(data, converged, dynamic(options.iterator)), data, iteratedata
+    return x, OptimizationResult(data, converged, dynamic(options.iterator)), runbuffers(data)
 end
 
 # A callback returned a cost other than the one it was given, which only a callback that changes the
