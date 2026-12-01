@@ -6,7 +6,7 @@ using Test
 # every group when there are none. `threaded`: the tests whose behaviour depends on `Threads.nthreads()`;
 # `serial`: everything else. Full check before a push: every group on 1 thread, then `threaded` on 4.
 const TEST_GROUPS = (
-    serial = ["publicapi.jl", "imports.jl", "stats.jl", "linearsolve.jl", "objectives.jl", "jacobianobjective.jl",
+    serial = ["aqua.jl", "publicapi.jl", "imports.jl", "stats.jl", "linearsolve.jl", "objectives.jl", "jacobianobjective.jl",
         "jacobianiterators.jl", "jacobiansystem.jl", "sparsejacobiansystem.jl", "staticjacobiansystem.jl", "staticrule.jl",
         "functional.jl", "convergence.jl", "nantrial.jl", "trialreuse.jl", "OptimizationWorkspace.jl",
         "general_objectives.jl", "dogleg_trustregion.jl", "illconditioned.jl", "extensions.jl", "lsmr.jl",
