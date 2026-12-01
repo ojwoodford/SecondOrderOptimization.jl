@@ -29,6 +29,13 @@ function quad2_fdf!(g, H, x)
     return quad2_cost(x)
 end
 
+# Rosenbrock, linearized in place and as values, for the ValueLinearization tests
+rosen_f(x) = (1 - x[1])^2 + 100 * (x[2] - x[1]^2)^2
+rosen_g(x) = SVector(-2 * (1 - x[1]) - 400 * x[1] * (x[2] - x[1]^2), 200 * (x[2] - x[1]^2))
+rosen_H(x) = SMatrix{2, 2}(2 - 400 * x[2] + 1200 * x[1]^2, -400 * x[1], -400 * x[1], 200.0)
+rosen_fdf(x) = (rosen_f(x), rosen_g(x), rosen_H(x))
+rosen_fdf!(g, H, x) = (g .= rosen_g(x); H .= rosen_H(x); rosen_f(x))
+
 @testset "objectives.jl" begin
     @testset "HessianObjective" begin
         obj = HessianObjective(quad_cost, quad_fdf!)
@@ -111,5 +118,42 @@ end
         # and the H keyword
         @test_throws MethodError optimize([0.0, 0.0], QUAD; H=zeros(2, 2))
         @test_throws MethodError OptimizationWorkspace([0.0, 0.0], OptimizationOptions(); H=zeros(2, 2))
+    end
+
+    @testset "ValueLinearization" begin
+        vobj = HessianObjective(rosen_f, ValueLinearization(rosen_fdf))
+        @test vobj.fdf! isa ValueLinearization
+        x0 = SVector(-1.2, 1.0)
+        # It runs as the in-place linearization does, on every iterator, by H = nothing or a static prototype
+        for it in (:levenbergmarquardt, :levenbergmarquardt_dtd, :dogleg, :newton),
+                H in (nothing, zero(SMatrix{2, 2, Float64}))
+            itopts = OptimizationOptions(; iterator = it, maxiters = 200)
+            x, res = optimize(x0, HessianObjective(rosen_f, ValueLinearization(rosen_fdf), H), itopts)
+            xi, resi = optimize(x0, HessianObjective(rosen_f, rosen_fdf!; H = isnothing(H) ? nothing : MMatrix(H)), itopts)
+            @test x isa SVector{2, Float64}
+            @test isequal(x, xi)
+            @test res.bestcost == resi.bestcost && res.niterations == resi.niterations
+        end
+        xv, resv = optimize(x0, vobj)
+        @test isconverged(resv) && isapprox(xv, SVector(1.0, 1.0); atol = 1e-8)
+        # Without allocating, with a workspace
+        opts = OptimizationOptions()
+        ws = OptimizationWorkspace(x0, vobj, opts)
+        @inferred optimize(x0, vobj, opts; workspace = ws)
+        allocs(x, o, w) = @allocated optimize(x, o, opts; workspace = w)
+        allocs(x0, vobj, ws)
+        @test allocs(x0, vobj, ws) == 0
+        # A system that is not static is refused before anything is evaluated
+        calls = Ref(0)
+        counted = HessianObjective(x -> (calls[] += 1; rosen_f(x)), ValueLinearization(x -> (calls[] += 1; rosen_fdf(x))))
+        for (x0bad, H) in (([-1.2, 1.0], nothing), ([-1.2, 1.0], zeros(2, 2)), (SVector(-1.2, 1.0), zeros(2, 2)),
+                           (SVector{17}(zeros(17)), nothing))
+            obj = HessianObjective(counted.f, counted.fdf!, H)
+            err = try optimize(x0bad, obj); nothing catch e; e end
+            @test err isa ArgumentError
+            @test occursin("ValueLinearization needs a static linear system", sprint(showerror, err))
+            @test_throws ArgumentError OptimizationWorkspace(x0bad, obj, opts)
+        end
+        @test calls[] == 0
     end
 end
