@@ -14,7 +14,7 @@ Static = "aedffcd0-7271-4cad-89d0-dc628f76c6d3"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
 [compat]
-DampedLinearSolve = "0.1.1"
+DampedLinearSolve = "0.2.0"
 FastNorm = "0.2, 0.3"
 LinearAlgebra = "1.10"
 OptimizationVariableInterface = "0.3"
