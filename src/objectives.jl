@@ -1,4 +1,31 @@
 """
+    ValueLinearization(fdf)
+
+The linearization of a [`HessianObjective`](@ref) in value form, for a static system: `fdf(x) -> (cost, g, H)`
+returns the cost, the gradient and the Hessian at `x` as values (an `SVector` and an `SMatrix` or
+`SHermitianCompact`, say), which the optimizer hands to the linear system without writing them to memory.
+`HessianObjective(f, ValueLinearization(fdf))` is used as `HessianObjective(f, fdf!)` is.
+
+The linear system must be static: `x0` of static size with at most `MAX_STATIC_SYSTEM` variables and `H = nothing`,
+or a static Hessian prototype (an `SMatrix` or `MMatrix`). Any other combination is an `ArgumentError` before
+anything is evaluated. Only the lower triangle of `H` is read (as `SHermitianCompact` stores it), so `H` must be
+symmetric; the gradient is taken in `Float64` and `H` in the system's element type.
+
+# Example
+```julia
+using StaticArrays
+f(x) = (1 - x[1])^2 + 100 * (x[2] - x[1]^2)^2
+fdf(x) = (f(x),
+          SVector(-2 * (1 - x[1]) - 400 * x[1] * (x[2] - x[1]^2), 200 * (x[2] - x[1]^2)),
+          SMatrix{2, 2}(2 - 400 * x[2] + 1200 * x[1]^2, -400 * x[1], -400 * x[1], 200.0))
+x, result = optimize(SVector(-1.2, 1.0), HessianObjective(f, ValueLinearization(fdf)))
+```
+"""
+struct ValueLinearization{FDF}
+    fdf::FDF     # fdf(x) -> (cost, g, H)
+end
+
+"""
     HessianObjective(f, fdf!; H = nothing)
 
 An objective given by its cost and by its gradient and Hessian, for [`optimize`](@ref) and
@@ -7,6 +34,8 @@ An objective given by its cost and by its gradient and Hessian, for [`optimize`]
 - `f(x) -> cost` returns the scalar cost at `x`.
 - `fdf!(g, H, x) -> cost` writes the gradient into `g` and the Hessian into `H` (both arrive
   zeroed), and returns the cost at `x`.
+  Or, for a static problem, `ValueLinearization(fdf)`, with `fdf(x) -> (cost, g, H)` returning them as values (see
+  [`ValueLinearization`](@ref)).
 - `H` is the Hessian prototype: `nothing` (a static or dense system sized from `x0`), a `Matrix`,
   an `MMatrix`, a `SparseMatrixCSC`, or another package's prototype for which that package implements
   DampedLinearSolve's linear-system contract (a `SchurBlockHessian`, for Schur-complement elimination).
@@ -33,8 +62,11 @@ An objective given by its cost and by its gradient and Hessian, for [`optimize`]
   prototype's, so an `fdf!` that writes by precomputed `nzval` positions of its own prototype
   would write to the wrong entries. Writing through `H[i, j]` works either way.
 - **Which matrix holds the final Hessian.** `fdf!` writes into the linear system's own matrix.
-  That is the prototype itself for a `Matrix`, `MMatrix` or a sparse matrix with every
-  diagonal entry stored, and a copy otherwise. With a reused `workspace`, the matrix is the one
+  That is the prototype itself for a `Matrix` or a sparse matrix with every diagonal entry stored,
+  and a copy otherwise. A static system (`H = nothing` with a static `x0`, or a static prototype such
+  as an `MMatrix`) is a value: `fdf!` is handed static arrays of the optimizer's own (an `MVector`
+  and an `MMatrix`, zeroed), whose values are passed on, and the prototype is never written. For
+  a static problem the linearization can also be given as values: see [`ValueLinearization`](@ref). With a reused `workspace`, the matrix is the one
   from the call that built the workspace: an objective whose `H` is a different object of the
   same type and size (or, for a sparse `H`, the same pattern) reuses the cached system, and its
   `H` is left untouched.

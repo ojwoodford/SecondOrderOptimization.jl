@@ -4,6 +4,7 @@ using SecondOrderOptimization
 using SecondOrderOptimization: makehessiansystem
 using DampedLinearSolve: StaticLinearSystem, DenseLinearSystem
 using SecondOrderOptimization: solve!   # internal names
+using DampedLinearSolve: solve!!, setsystem
 using StaticArrays, SparseArrays, LinearAlgebra, Printf, Static
 
 println("================================================================================")
@@ -18,21 +19,22 @@ for D in (3, 6)
     A_static = MMatrix{D, D, Float64}(A_mat)
     b_static = MVector{D, Float64}(randn(D))
     x_static = MVector{D, Float64}(zeros(D))
-    ls_static = StaticLinearSystem{D, D*D, Float64}(A_static, b_static, x_static)
+    # The static system is a value (filled by setsystem, solved by solve!!)
+    ls_static = setsystem(StaticLinearSystem{D, Float64}(), b_static, A_static)
 
     # Warmup
     for s in (:auto, :cholesky, :ldl, :qr)
-        solve!(ls_static, s)
+        solve!!(ls_static, s)
     end
 
     for s in (:auto, :cholesky, :ldl, :qr)
         sym = static(s)
-        alloc = @allocated solve!(ls_static, sym)
+        alloc = @allocated solve!!(ls_static, sym)
         # timing
         t0 = time_ns()
         N_reps = 10_000
         for _ in 1:N_reps
-            solve!(ls_static, sym)
+            solve!!(ls_static, sym)
         end
         dt_ns = (time_ns() - t0) / N_reps
         @printf("Static D=%-2d | Solver: %-10s | Allocations: %5d bytes | Time: %8.2f ns\n", D, string(s), alloc, dt_ns)

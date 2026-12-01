@@ -12,8 +12,9 @@ The whole iterator:
 ```julia
 using SecondOrderOptimization.IteratorInterface, Static, LinearAlgebra
 
-# The iterator's state between iterations: the step size, a multiple of the negative gradient
-mutable struct GradientDescentData
+# The iterator's state between iterations: the step size, a multiple of the negative gradient. A value: `iterate!!`
+# returns the new one
+struct GradientDescentData
     stepsize::Float64
 end
 
@@ -24,45 +25,46 @@ IteratorInterface.iteratorname(::StaticSymbol{:gradientdescent}) = "gradient des
 IteratorInterface.construct(::StaticSymbol{:gradientdescent}, ls, ::StaticBool) = GradientDescentData(1.0)
 
 # A reused workspace repeats a first run
-IteratorInterface.reset!(gdd::GradientDescentData) = (gdd.stepsize = 1.0; nothing)
+IteratorInterface.reset!!(gdd::GradientDescentData) = GradientDescentData(1.0)
 
-# `f` and `fdf!` are only passed on, so type parameters make Julia specialise on them (otherwise each call allocates)
-function IteratorInterface.iterate!(gdd::GradientDescentData, data, f::F, fdf!::FDF, options)::Float64 where {F, FDF}
+# `f` and `fdf!` are only passed on, so type parameters make Julia specialise on them (otherwise each call allocates).
+# Returns the iterator's data, the loop's state and the trial cost, in that order.
+function IteratorInterface.iterate!!(gdd::GradientDescentData, data, f::F, fdf!::FDF, options) where {F, FDF}
     gradient = getgradient(data)   # finite: the loop stops on a non-finite gradient before iterating
-    step = getstep(data)
-    step .= .-gradient .* gdd.stepsize
-    settrial!(data)
-    cost = trialcost!(data, f)
+    stepsize = gdd.stepsize
+    data = setstep!!(Base.Fix2(*, -stepsize), data, gradient)   # the step: gradient .* -stepsize
+    data = settrial!!(data)
+    data, cost = trialcost!!(data, f)
     inner_iters = 0
     while !(cost <= getbestcost(data))
         inner_iters += 1
-        if inner_iters > 100 || !(gdd.stepsize >= floatmin(Float64)) || !isfinite(gdd.stepsize)
-            return cost
+        if inner_iters > 100 || !(stepsize >= floatmin(Float64)) || !isfinite(stepsize)
+            return GradientDescentData(stepsize), data, cost
         end
         if isfinite(cost)
             # Minimiser of the quadratic through the cost and slope at 0 and the cost at the trial
             # step, as a fraction of the step, safeguarded to [0.1, 0.5]. The slope term is not
             # positive and the trial cost is above the best, so `costdiff` is negative, never zero.
-            slope = dot(step, gradient)
+            slope = dot(getstep(data), gradient)
             costdiff = getbestcost(data) + slope - cost
-            gdd.stepsize *= clamp(0.5 * slope / costdiff, 0.1, 0.5)
+            stepsize *= clamp(0.5 * slope / costdiff, 0.1, 0.5)
         else
-            gdd.stepsize *= 0.5
+            stepsize *= 0.5
         end
-        step .= .-gradient .* gdd.stepsize
-        settrial!(data)
-        cost = trialcost!(data, f)
+        data = setstep!!(Base.Fix2(*, -stepsize), data, gradient)
+        data = settrial!!(data)
+        data, cost = trialcost!!(data, f)
     end
-    gdd.stepsize *= 2.0
-    return cost
+    return GradientDescentData(2.0 * stepsize), data, cost
 end
 ```
 
 ## Step by step
 
 **The data.** `GradientDescentData` is the iterator's state between iterations: here only the step size, a multiple
-of the negative gradient. A second-order iterator would hold more, such as its damping, its trust radius, or work
-vectors made by `similarstep(ls)` in `construct`.
+of the negative gradient. It is an immutable value: `iterate!!` returns the data for the next iteration, as `reset!!`
+returns the data a run starts from. A second-order iterator would hold more, such as its damping, its trust radius,
+or work vectors made by `similarstep(ls)` in `construct` (arrays for a dynamic system, values for a static one).
 
 **The name.** Defining `iteratorname` for `StaticSymbol{:gradientdescent}` registers the symbol: from then on
 `OptimizationOptions(iterator = :gradientdescent)` accepts it, and `show(result)` prints the name.
@@ -72,19 +74,23 @@ change the state. An iterator that holds a `TrialLinearization` (to reuse a line
 passes it on, `TrialLinearization(ls, callbackchangesstate)`; gradient descent holds none, so it takes any
 `StaticBool` with one method.
 
-**`reset!`** restores the state that `construct` returned. A run with a reused `OptimizationWorkspace` calls it before
+**`reset!!`** returns the state that `construct` returned. A run with a reused `OptimizationWorkspace` calls it before
 it starts, so that it repeats a first run.
 
-**`iterate!`** is one iteration. It reads the gradient (`getgradient(data)`), writes its step into the step storage
-(`getstep(data)`), where the loop will read it, sets the trial point from that step (`settrial!(data)`), and evaluates
-the cost there (`trialcost!(data, f)`, which counts and times the evaluation). The loop moves to the point `iterate!`
-returns, even if its cost is higher, so an iterator that wants only descent steps backtracks inside `iterate!`: here
+**`iterate!!`** is one iteration. `data`, the loop's state, is a value too: every function that changes it returns the
+new state first, and the iterator carries on with that one. It reads the gradient (`getgradient(data)`), sets its step
+(`setstep!!`, which applies a function elementwise, here multiplying the gradient by `-stepsize`, and writes into the
+step's storage when the system is a mutable one), sets the trial point from that step (`settrial!!(data)`), and
+evaluates the cost there (`trialcost!!(data, f)`, which counts and times the evaluation, and returns the state and the
+cost). `Base.Fix2(*, -stepsize)` is used rather than a closure over `stepsize`: the loop reassigns `stepsize`, and a
+closure over a variable that is reassigned boxes it, which allocates. The loop moves to the point `iterate!!`
+returns, even if its cost is higher, so an iterator that wants only descent steps backtracks inside `iterate!!`: here
 until the cost is no higher than the best so far (`getbestcost(data)`), shrinking the step by the minimiser of a
 quadratic fitted along it, or halving it when the trial cost is not finite. After 100 failed trials it returns the
-last one, and the loop's own tests then stop the run. It returns the trial cost, a `Float64`.
+last one, and the loop's own tests then stop the run. It returns its data for the next iteration, the state, and the trial cost, a `Float64`.
 
 The iterator defines neither `restrictedstep` (its steps are never held back by a safeguard: the default `false`
-stands) nor `linearize!` (the default linearizes at the point the loop moved to). Nor does it print a value of its own
+stands) nor `linearize!!` (the default linearizes at the point the loop moved to). Nor does it print a value of its own
 in `printoutcallback`: a user-defined iterator prints the four standard columns.
 
 ## Running it

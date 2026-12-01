@@ -35,6 +35,15 @@ function checkentry(x, obj::HessianObjective, options::OptimizationOptions)
 end
 checkentry(x, obj::JacobianObjective, options::OptimizationOptions) = checkobjective(x, obj, options)
 checkbuild(x, obj::HessianObjective) = checkhessian(obj.H, dynamic(nvars(x)))
+# A value linearization needs a static system: H = nothing with a static x0 (the optimizer's static rule), or a static
+# prototype
+function checkbuild(x, obj::HessianObjective{<:Any, <:ValueLinearization})
+    checkhessian(obj.H, dynamic(nvars(x)))
+    (isnothing(obj.H) ? usesstaticsystem(x) : obj.H isa StaticMatrix) || throw(ArgumentError("A ValueLinearization needs a static " *
+        "linear system: x0 of static size with at most $MAX_STATIC_SYSTEM variables and H = nothing, or a static Hessian prototype " *
+        "(an SMatrix or MMatrix). Here x0 is a $(typeof(x)) and H a $(typeof(obj.H)); use an in-place fdf!(g, H, x) instead."))
+    return nothing
+end
 checkbuild(x, obj::JacobianObjective) = nothing
 # The linear system for the variables `x`: the optimizer decides its size and whether it is static
 # (`systemsize`), and the prototype its storage
@@ -67,8 +76,8 @@ end
 # What a run with a reused workspace must set up before it starts: for a JacobianObjective, the
 # Jacobian storage (see `initjacobian!`)
 initlinearization!(cached, obj::HessianObjective) = nothing
-function initlinearization!(cached::Tuple, obj::JacobianObjective)
-    data, iteratedata = cached
+function initlinearization!(cached::RunCache, obj::JacobianObjective)
+    data, iteratedata = cached.data, cached.itdata
     initjacobian!(data.linsystem, obj.J)
     initjacobian!(trialsystem(iteratedata), obj.J)
     return nothing
@@ -121,51 +130,82 @@ function optimize_internal!(x, obj::AnyObjective, options::OptimizationOptions, 
     else
         checkbuild(x, obj)
         ls = isnothing(workspace) ? objective_linearsystem(x, obj, options.linsolver) : workspace_linearsystem(x, obj, options.linsolver)
-        data = OptimizationInternal(ls, x, startstats, options.collectstats)
+        data = OptimizationInternal(ls, x, startstats, options.collectstats, linearizer(obj))
         iteratedata = construct(options.iterator, ls, options.callbackchangesstate)
         if !isnothing(workspace)
-            storeworkspace!(workspace, cachekey(x, options, structure), (data, iteratedata))
+            cache = RunCache(data, iteratedata)
+            storeworkspace!(workspace, cachekey(x, options, structure), cache)
+            workspace.data === cache && return run_first_cached!(cache, data, iteratedata, x, obj.f, linearizer(obj), options, callback)
         end
-        return run_optimize!(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
+        return run_optimize(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
     end
 end
 
-function run_cached_optimize!(cached::Tuple{D, ID}, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB, startstats::Stats) where {D, ID, F, FDF, CB}
-    data, iteratedata = cached
-    reset!(data, x, startstats)
-    reset!(iteratedata)
-    return run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+# A run on a workspace: its state is built round what the workspace caches. Of what the run leaves, only the variable
+# buffers are cached again (a best-point buffer allocated in the run is there for the next run); everything else that
+# owns storage (a mutable system and its trial copy, the iterators' arrays) is the same object the cache holds, and
+# values (a static system, static variables) are rebuilt by `reset!!`, so they need not come back from the run
+function run_cached_optimize!(cached::RunCache, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB, startstats::Stats) where {F, FDF, CB}
+    data = reset!!(cached.data, x, startstats)
+    iteratedata = reset!!(cached.itdata)
+    xr, result, buffers = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+    cachebuffers!(cached, buffers)
+    return xr::typeof(x), result::OptimizationResult
+end
+# The first run on a new workspace, out of line, so that the entry point's common path (a reused workspace) stays small
+@noinline function run_first_cached!(cache::RunCache, data, iteratedata, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {F, FDF, CB}
+    xr, result, buffers = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+    cachebuffers!(cache, buffers)
+    return xr::typeof(x), result::OptimizationResult
+end
+function run_optimize(data, iteratedata, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {F, FDF, CB}
+    xr, result, _ = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+    return xr::typeof(x), result::OptimizationResult
+end
+# The variable buffers a run leaves, for the cache: nothing when the variables are values (nothing to keep), so that the
+# run's final state need not outlive its loop
+runbuffers(data::OptimizationInternal{L, V}) where {L, V} = isbitstype(V) ? nothing : (data.varnext, data.varbest, data.varbestvalid)
+cachebuffers!(cached::RunCache, ::Nothing) = cached
+function cachebuffers!(cached::RunCache, (varnext, varbest, varbestvalid))
+    d = cached.data
+    cached.data = withfield(withfield(withfield(d, Val(:varnext), varnext), Val(:varbest), varbest), Val(:varbestvalid), varbestvalid)
+    return cached
 end
 
+# Runs the loop, writes the solution into `x` (rebuilt when immutable), and returns `(x, result, buffers)`: the variable
+# buffers of the final state, chosen so that none of them is `x`, for a workspace to cache (`runbuffers`). Where the system's
+# type is known only at run time (a static Jacobian system's size), the state's is too, so the callers assert the types
+# of what they return: `x`'s own, and an `OptimizationResult`.
 function run_optimize!(data::D, iteratedata::ID, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
-    data.init = snapshot(data)
-    converged = optimizeloop!(data, iteratedata, f, fdf!, options, callback)
-    data.optimize = snapshot(data)
+    data = withfield(data, Val(:init), snapshot(data))
+    data, iteratedata, converged = optimizeloop!!(data, iteratedata, f, fdf!, options, callback)
+    data = withfield(data, Val(:optimize), snapshot(data))
     if data.variables !== x
         x = syncvars!(x, data.variables)
         if data.varnext === x
-            data.varnext = data.variables
+            data = withfield(data, Val(:varnext), data.variables)
         end
-        if data.varbestvalid && data.varbest === x
-            data.varbest = data.variables
+        if isset(data.varbestvalid) && data.varbest === x
+            data = withfield(data, Val(:varbest), data.variables)
         end
-        data.variables = x
+        data = withfield(data, Val(:variables), x)
     end
-    return x, OptimizationResult(data, converged, dynamic(options.iterator))
+    return x, OptimizationResult(data, converged, dynamic(options.iterator)), runbuffers(data)
 end
 
 # A callback returned a cost other than the one it was given, which only a callback that changes the
 # state may do. (Out of line, so that the loop does not build the message.)
 @noinline callbackchangedcost(given, returned) = throw(ArgumentError("The callback changed the cost (from $given to $returned), but callbackchangesstate is false. A callback that changes the variables or the cost needs OptimizationOptions(callbackchangesstate = true)."))
 
-@inline function optimizeloop!(data::D, iteratedata::ID, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
+# The loop. The state `data` and the iterator's data are values: the loop rebinds what each function returns, and
+# returns both with the termination bits.
+@inline function optimizeloop!!(data::D, iteratedata::ID, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
     stoptime = typemax(UInt64) - options.maxtime <= Base.time_ns() ? typemax(UInt64) : Base.time_ns() + options.maxtime
     stalls = 0       # consecutive iterations without a significant improvement of the best cost
     rose = false    # whether the previous iteration raised the cost (for the best-point bookkeeping)
 
-    cost = computelinearization!(data, fdf!, data.variables)
-    data.startcost = cost
-    data.bestcost = cost
+    data, cost = @inline computelinearization!!(data, fdf!, data.variables)
+    data = withfield(withfield(data, Val(:startcost), cost), Val(:bestcost), cost)
     refcost = cost  # the best cost when `stalls` was last reset
     lowsince = Inf  # the lowest cost of the iterations since then (excluding the one that reset it)
     highsince = -Inf # and the highest
@@ -181,8 +221,8 @@ end
     converged |= (maxgrad < options.gtol)                            << 13
 
     while converged == 0
-        data.iternum += 1
-        cost_ = iterate!(iteratedata, data, f, fdf!, options)
+        data = withfield(data, Val(:iternum), data.iternum + 1)
+        iteratedata, data, cost_ = @inline iterate!!(iteratedata, data, f, fdf!, options)
         # The sentinels are NaNs with their own bit patterns; any other NaN is a trial point's cost, handled below
         # (NO_STEP: no step to test and no trial point to move to or show the callback)
         if isnan(cost_)
@@ -192,7 +232,7 @@ end
                 break
             end
         end
-        undamp!(data)   # so that an iterator need not, and the callback sees the undamped system
+        data = undamp!!(data)   # so that an iterator need not, and the callback sees the undamped system
         cost, terminate = callback(cost_, data.varnext, data, iteratedata)
         dynamic(options.callbackchangesstate) || isequal(cost, cost_) || callbackchangedcost(cost_, cost)
 
@@ -204,7 +244,7 @@ end
         # there the cost no longer changes
         unrestricted = !(dcost >= 0 && restrictedstep(iteratedata))
         if dcost >= 0
-            data.bestcost = cost
+            data = withfield(data, Val(:bestcost), cost)
             rose = false
             # A significant improvement resets the stall counter. With stalltol = 0 every iteration
             # that does not raise the cost resets it (refcost then always equals bestcost), so
@@ -226,16 +266,15 @@ end
             highsince = max(highsince, cost)
             if !rose     # the first rise since the best cost: keep the best point
                 rose = true
-                if !data.varbestvalid
-                    data.varbest = copyvars(data.variables)
-                    data.varbestvalid = true
+                if !isset(data.varbestvalid)
+                    data = withfield(withfield(data, Val(:varbest), copyvars(data.variables)), Val(:varbestvalid), true)
                 else
-                    data.variables, data.varbest = data.varbest, data.variables
+                    data = swapvars(data, Val(:variables), Val(:varbest))
                 end
             end
         end
 
-        data.variables, data.varnext = data.varnext, data.variables
+        data = swapvars(data, Val(:variables), Val(:varnext))
 
         maxstep = maximum(abs, getx(data.linsystem))::Float64
         converged |= isinf(cost)                                         << 0
@@ -257,13 +296,15 @@ end
             converged |= settled ? TERMINATION_STALLED : TERMINATION_MAX_FAILS
         end
         converged |= (data.iternum >= options.maxiters)                  << 8
-        converged |= (Base.time_ns() > stoptime)                         << 9
+        # No clock read when there is no time limit (value-passing-interface.md, decision 5): the read is a call, round
+        # which whatever the loop holds in registers is spilled
+        converged |= (stoptime != typemax(UInt64) && Base.time_ns() > stoptime) << 9
         converged |= terminate                                           << 16
         if converged != 0
             break
         end
 
-        linearize!(iteratedata, data, fdf!)
+        iteratedata, data, _ = @inline linearize!!(iteratedata, data, fdf!)
         maxgrad = maximum(abs, getgrad(data.linsystem))::Float64
         converged |= isinf(maxgrad)                                      << 11
         converged |= isnan(maxgrad)                                      << 12
@@ -271,7 +312,10 @@ end
     end
 
     if !(data.bestcost >= cost)
-        data.variables, data.varbest = data.varbest, data.variables
+        data = swapvars(data, Val(:variables), Val(:varbest))
     end
-    return converged
+    return data, iteratedata, converged
 end
+
+# The state with two of its variable buffers exchanged
+@inline swapvars(data, a::Val{A}, b::Val{B}) where {A, B} = withfield(withfield(data, a, getfield(data, B)), b, getfield(data, A))

@@ -69,12 +69,12 @@ end
     # Warmup and test allocations with sparse workspace (in-place optimize! achieves 0 allocations)
     x_buf = copy(x0_vec)
     optimize!(x_buf, HessianObjective(quad_cost, quad_fdf!; H = H_sparse), opts_sparse; workspace=ws_sp)
-    @test ws_sp.data[1].variables !== ws_sp.data[1].varnext
+    @test ws_sp.data.data.variables !== ws_sp.data.data.varnext
     sparse_allocs(x, obj, o, w) = @allocated optimize!(x, obj, o; workspace=w)
     sparse_allocs(x_buf, HessianObjective(quad_cost, quad_fdf!; H = H_sparse), opts_sparse, ws_sp)
     x_buf .= x0_vec
     allocs_sp = sparse_allocs(x_buf, HessianObjective(quad_cost, quad_fdf!; H = H_sparse), opts_sparse, ws_sp)
-    @test ws_sp.data[1].variables !== ws_sp.data[1].varnext
+    @test ws_sp.data.data.variables !== ws_sp.data.data.varnext
     @test allocs_sp == 0
 
     # B7: block vectors with the same type and total dimension but different block layouts

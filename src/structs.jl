@@ -250,7 +250,10 @@ end
 statscollected(x::OptimizationResult) = !(x.timetotal == 0 && x.timeinit == 0 && x.timecost == 0 && x.timegradient == 0 &&
     x.timesolver == 0 && x.initallocations == 0 && x.initallocated == 0 && x.optimizeallocations == 0 && x.optimizeallocated == 0)
 
-mutable struct OptimizationInternal{LSType, VarType, C <: StaticBool}
+# The loop's state: an immutable value (improvements.md item 19, stage 3). A function that changes it returns a new one
+# (`withfield`), and every caller uses what is returned. The linear system is a value (the static system) or a reference
+# (a mutable system, changed in place); so are the variables.
+struct OptimizationInternal{LSType, VarType, C <: StaticBool, S}
     # Costs
     startcost::Float64
     bestcost::Float64
@@ -267,17 +270,23 @@ mutable struct OptimizationInternal{LSType, VarType, C <: StaticBool}
     variables::VarType
     varnext::VarType
     varbest::VarType
-    varbestvalid::Bool
+    varbestvalid::WordFlag
+    # Storage the adapter fills when an in-place `fdf!` meets a value system (iteratorinterface.jl), or nothing: owned
+    # by the state, so that a linearization allocates nothing whether or not `fdf!` is inlined
+    scratch::S
+end
+# `collectstats` from the options: whether the run is timed and its allocations counted; `lin`, the linearization the
+# run calls, decides the adapter's storage
+function OptimizationInternal(linsystem::LSType, x0::VarType, startstats=Stats(), ::C=True(), lin=nothing) where {LSType, VarType, C <: StaticBool}
+    scratch = adapterscratch(fillsbyvalue(linsystem), lin, linsystem)
+    return OptimizationInternal{LSType, VarType, C, typeof(scratch)}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(),
+                                                                       TimeCounter(), 0, linsystem, x0, copyvars(x0), x0, false, scratch)
+end
 
-    # `collectstats` from the options: whether the run is timed and its allocations counted
-    function OptimizationInternal(linsystem::LSType, x0::VarType, startstats=Stats(), ::C=True()) where {LSType, VarType, C <: StaticBool}
-        varnext = copyvars(x0)
-        return new{LSType, VarType, C}(
-            0.0, 0.0, startstats, Stats(0), Stats(0),
-            TimeCounter(), TimeCounter(), TimeCounter(), 0,
-            linsystem, x0, varnext, x0, false
-        )
-    end
+# `x` with its field `F` replaced by `v`: a new value of the same type (the loop's state, an iterator's data)
+@generated function withfield(x::T, ::Val{F}, v) where {T, F}
+    args = [f === F ? :v : :(getfield(x, $(QuoteNode(f)))) for f in fieldnames(T)]
+    return Expr(:block, Expr(:meta, :inline), :($T($(args...))))
 end
 
 # Whether the run collects statistics (the options' `collectstats`)
@@ -289,28 +298,19 @@ snapshot(data::OptimizationInternal) = dynamic(collectsstats(data)) ? Stats() : 
 startsnapshot(::True) = Stats()
 startsnapshot(::False) = Stats(0, 0, Base.time_ns())
 
-function reset!(data::OptimizationInternal, x0, startstats)
-    data.startcost = 0.0
-    data.bestcost = 0.0
-    data.start = startstats
-    data.init = Stats(0)
-    data.optimize = Stats(0)
-    data.costs = TimeCounter()
-    data.gradients = TimeCounter()
-    data.solves = TimeCounter()
-    data.iternum = 0
-    if x0 === data.varnext
-        data.variables, data.varnext = data.varnext, data.variables
-    elseif data.varbestvalid && x0 === data.varbest
-        data.variables, data.varbest = data.varbest, data.variables
+# The state at the start of a run on `x0`, from a state built for the same structure: the counters cleared, and the
+# variable buffers chosen so that none of them is `x0`
+function reset!!(data::OptimizationInternal{L, V, C, S}, x0, startstats) where {L, V, C, S}
+    variables, varnext, varbest = data.variables, data.varnext, data.varbest
+    if x0 === varnext
+        variables, varnext = varnext, variables
+    elseif isset(data.varbestvalid) && x0 === varbest
+        variables, varbest = varbest, variables
     else
-        data.variables = x0
+        variables = x0
     end
-    data.varnext = syncvars!(data.varnext, x0)
-    if data.varbestvalid
-        data.varbest = syncvars!(data.varbest, x0)
-    else
-        data.varbest = x0
-    end
-    return data
+    varnext = syncvars!(varnext, x0)
+    varbest = isset(data.varbestvalid) ? syncvars!(varbest, x0) : x0
+    return OptimizationInternal{L, V, C, S}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(), TimeCounter(), 0,
+                                            data.linsystem, variables, varnext, varbest, data.varbestvalid, data.scratch)
 end

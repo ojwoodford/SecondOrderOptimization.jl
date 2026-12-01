@@ -121,7 +121,7 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
         @test ws.normsstale && ws.nnorms == 0
         # the generic rule on diag(JᵀJ): a running maximum, floored at 1e-8 of the largest
         lmd = marquardt(ls)
-        SOO.updatescaling!(lmd, lsdata(ls))
+        lmd = SOO.updatescaling!!(lmd, lsdata(ls))
         @test lmd.lambda == 1e-6
         @test lmd.scaling == [5.0, max(1e-10, 25.0 * 1e-8), 25.0]
         @test SOO.max_diag(ls) == 25.0
@@ -130,11 +130,11 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
         # against the generic method on the normal equations
         lsH = DampedLinearSolve.DenseLinearSystem{Float64}(J' * J, J' * ones(3), zeros(3))
         lmdH = marquardt(lsH)
-        SOO.updatescaling!(lmdH, lsdata(lsH))
+        lmdH = SOO.updatescaling!!(lmdH, lsdata(lsH))
         @test lmdH.scaling == lmd.scaling
         # a new linearization recomputes them, and the scaling keeps its running maximum
         SOO.JacobianLinearize((r, Jw, x) -> (r .= 1.0; Jw .= 0.5 .* J; Jw[2, 2] = 1.0; 0.0))(getb(ls), getA(ls), nothing)
-        SOO.updatescaling!(lmd, lsdata(ls))
+        lmd = SOO.updatescaling!!(lmd, lsdata(ls))
         @test ws.nnorms == 2
         @test lmd.scaling == [5.0, 1.0, 25.0]
         @test lmd.lambda == 1e-6
@@ -143,7 +143,7 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
         @test ws.normsstale
         getA(ls).J .= J; getA(ls).J[1, 1] = NaN; SOO.markstale!(getA(ls))
         lmd = marquardt(ls, False())
-        SOO.updatescaling!(lmd, lsdata(ls))
+        lmd = SOO.updatescaling!!(lmd, lsdata(ls))
         @test lmd.scaling == [1.0, 25.0 * 1e-8, 25.0]
         @test isnan(SOO.max_diag(ls))
     end
@@ -517,7 +517,7 @@ end
         SOO.JacobianLinearize((r, J, x) -> (r .= r1; J .= J1; 0.0))(getb(ls), getA(ls), nothing)
         dampen!(ls, 0.0); @test solve!(ls, :auto) == Success
         @test getx(ls) ≈ J1 \ r1
-        lmd = marquardt(ls); SOO.updatescaling!(lmd, lsdata(ls))
+        lmd = marquardt(ls); lmd = SOO.updatescaling!!(lmd, lsdata(ls))
         @test SOO.max_diag(ls) ≈ maximum(sum(abs2, J1; dims=1))
         nf, nn = getA(ls).ws.nfactor, getA(ls).ws.nnorms
         # zero! keeps J and r, but whatever is written next is what the system solves with
@@ -525,7 +525,7 @@ end
         @test getA(ls).J == J1 && getA(ls).r == r1 && all(iszero, getb(ls))
         getA(ls).J .= J2; getA(ls).r .= r2; mul!(getb(ls), J2', r2)   # written directly, without markstale!
         @test SOO.max_diag(ls) ≈ maximum(sum(abs2, J2; dims=1))
-        lmd2 = marquardt(ls); SOO.updatescaling!(lmd2, lsdata(ls))
+        lmd2 = marquardt(ls); lmd2 = SOO.updatescaling!!(lmd2, lsdata(ls))
         @test lmd2.scaling ≈ max.(vec(sum(abs2, J2; dims=1)), 1e-8 * maximum(sum(abs2, J2; dims=1)))
         for λ in (0.0, 0.5)
             dampen!(ls, λ)
@@ -555,7 +555,7 @@ end
             @test SOO.max_diag(ls) ≈ maximum(sum(abs2, J; dims=1))
             dampen!(ls, 0.0)
             @test solve!(ls, :auto) == Success && getx(ls) ≈ J \ r
-            lmd = marquardt(ls); SOO.updatescaling!(lmd, lsdata(ls))
+            lmd = marquardt(ls); lmd = SOO.updatescaling!!(lmd, lsdata(ls))
             @test all(isfinite, lmd.scaling)
         end
         # through optimize: the trial system linearized at a point where J and r are NaN (the
@@ -617,7 +617,7 @@ q_prototype(c12) = (P = zeros(3, 2); P[1, 2] = c12; P)
         # Jacobian storage, so P is not written at all from here on
         Pbefore = copy(P)
         ws = OptimizationWorkspace(x0, JacobianObjective(f, partial!, P), opts)
-        @test getA(ws.data[1].linsystem).J !== P
+        @test getA(ws.data.data.linsystem).J !== P
         for _ in 1:2
             c, _, xs, cb = w_trace()
             optimize(x0, JacobianObjective(f, partial!, P), opts; workspace=ws, callback=cb)
@@ -709,7 +709,7 @@ end
         # the initial damping is unchanged where the old floor did not bind
         ls4 = DampedLinearSolve.DenseLinearSystem{Float64}(Matrix(Diagonal([4.0, 1.0])), zeros(2), zeros(2))
         lmd = levenberg(ls4)
-        SOO.updatescaling!(lmd, lsdata(ls4))
+        lmd = SOO.updatescaling!!(lmd, lsdata(ls4))
         @test lmd.lambda == 4e-6
     end
 

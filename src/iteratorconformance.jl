@@ -4,14 +4,14 @@
 
 # The requirements, numbered as `check_iterator`'s docstring numbers them
 const CONFORMANCE_REQUIREMENTS = (
-    "the value iterate! returns is a Float64, and when it is a cost it is the cost f at the trial point",
-    "the trial point is the current point updated by getstep(data)",
+    "the cost iterate!! returns is a Float64, and when it is not NaN it is the cost f at the trial point",
+    "the trial point of the state iterate!! returns is its current point updated by its getstep(data)",
     "restrictedstep(itdata) is a Bool",
     "the system is undamped when the callback runs",
     "a run on a problem whose Hessian is singular, or holds an Inf, ends without an exception",
     "a run on a problem whose cost is NaN away from the start ends without an exception",
-    "a second run on the same OptimizationWorkspace allocates nothing and repeats the first run's costs",
-    "the cost and gradient counts are the calls to f and fdf!",
+    "a second run on the same OptimizationWorkspace allocates nothing and repeats the first run's costs (reset!! returns the data construct built)",
+    "the cost and gradient counts are the calls to f and fdf! (the iterator evaluates them only through the !! functions, and returns the state they return)",
 )
 
 @noinline function conformance_error(name, k, problem, where_, detail = "")
@@ -154,24 +154,28 @@ Checks that the iterator registered as `name` meets the iterator contract, and r
 `ErrorException` whose message names the first requirement violated, the problem, and the iteration. It runs the
 iterator on problems of its own whose `fdf!` (and `resjac!`) returns exactly `f(x)`: a convex quadratic, Rosenbrock,
 and a small least-squares fit as both a [`HessianObjective`](@ref) and a [`JacobianObjective`](@ref), each with a
-static and a dense system, and with `callbackchangesstate` false and true. At every iteration it checks that
+static system (a value) and a dense system (a mutable one), and with `callbackchangesstate` false and true. The
+requirements are stated for what the iterator returns: the iterator's data, the state and the cost of
+[`iterate!!`](@ref), which the loop uses from then on (an iterator that drops a returned state, or returns a stale
+one, breaks requirement 2 or 8 on the static problems). At every iteration it checks that
 
-1. the value [`iterate!`](@ref) returns is a `Float64`, and, when it is a cost (not `NaN`), that it is `isequal` to
-   `f` at the trial point;
-2. the trial point is `isequal` to the current point updated by [`getstep`](@ref)`(data)`;
-3. [`restrictedstep`](@ref)`(itdata)` is a `Bool`.
+1. the cost [`iterate!!`](@ref) returns is a `Float64`, and, when it is not `NaN`, that it is `isequal` to `f` at
+   the trial point;
+2. the trial point of the state it returns is `isequal` to that state's current point updated by its
+   [`getstep`](@ref)`(data)`;
+3. [`restrictedstep`](@ref)`(itdata)` of the data it returns is a `Bool`.
 
 Requirement 4, that the system is undamped when the callback runs, is not checked: the loop undamps the system after
-`iterate!` returns, before the callback, so no iterator can break it. For each run it checks that
+`iterate!!` returns, before the callback, so no iterator can break it. For each run it checks that
 
 5. on a problem whose Hessian is singular, and on one whose Hessian holds an `Inf`, the run ends without an exception
    (a step, `LINSOLVER_FAILED` or `NO_STEP` are all conforming);
 6. on a problem whose cost is `NaN` away from the start, the run ends without an exception;
 7. a second run on the same [`OptimizationWorkspace`](@ref) allocates nothing and repeats the first run's costs
-   exactly (which tests [`reset!`](@ref));
+   exactly (which tests [`reset!!`](@ref));
 8. the result's cost and gradient counts are the numbers of calls to `f` and to `fdf!` (or `resjac!`), so that the
-   iterator evaluates them only through [`trialcost!`](@ref) and [`linearizetrial!`](@ref). (The count of linear
-   solves cannot be observed from outside the system, and is not checked.)
+   iterator evaluates them only through [`trialcost!!`](@ref) and [`linearizetrial!!`](@ref), and returns the state
+   they return. (The count of linear solves cannot be observed from outside the system, and is not checked.)
 
 It is not called by `optimize`; call it in your iterator's tests. Part of
 [`IteratorInterface`](@ref SecondOrderOptimization.IteratorInterface).

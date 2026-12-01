@@ -51,7 +51,7 @@ tp4_bytes(x0, obj, opts, ws) = (tp4_run(x0, obj, opts, ws); @allocated tp4_run(x
         @test mk(1.0, 49) isa DampedLinearSolve.DenseJacobianLinearSystem
         @test mk(SVector{17}(zeros(17)), 2) isa DampedLinearSolve.DenseJacobianLinearSystem  # above MAX_STATIC_SYSTEM
         # the workspace's system follows the same rule
-        @test OptimizationWorkspace(x2, JacobianObjective(tp4_cost, tp4_resjac!, ones(20, 2))).data[1].linsystem isa DampedLinearSolve.StaticJacobianLinearSystem
+        @test OptimizationWorkspace(x2, JacobianObjective(tp4_cost, tp4_resjac!, ones(20, 2))).data.data.linsystem isa DampedLinearSolve.StaticJacobianLinearSystem
     end
 
     @testset "Every Jacobian iterator: :$it, callbackchangesstate = $ccs" for it in (:levenbergmarquardt, :levenbergmarquardt_dtd, :dogleg, :newton), ccs in (false, true)
