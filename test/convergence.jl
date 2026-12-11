@@ -406,3 +406,30 @@ end
         @test !isempty(rec) && !any(r -> r.restricted, rec)
     end
 end
+
+# At a converged minimum the step is below what the cost resolves, so whether a trial costs a little less or a little
+# more than the best is rounding. Levenberg-Marquardt rejected the trial that came out higher and raised its damping, a
+# solve and a cost each time, until the step fell below dstep; the loop then stopped on that rise anyway.
+@testset "LM stops raising its damping when a retry reproduces a rise the loop reads as no change" begin
+    # 1 + |x|²/2, whose cost-only evaluation is an ulp above the linearization's: every trial at the minimum is a rise
+    bowl(x) = 1 + (x[1]^2 + 4x[2]^2) / 2
+    bowl_up(x) = nextfloat(bowl(x))
+    bowl_fdf!(g, H, x) = (g[1] = x[1]; g[2] = 4x[2]; H[1, 1] = 1.0; H[1, 2] = H[2, 1] = 0.0; H[2, 2] = 4.0; bowl(x))
+    for it in (:levenbergmarquardt, :levenbergmarquardt_dtd)
+        x, r = optimize([1.0, 1.0], HessianObjective(bowl_up, bowl_fdf!), OptimizationOptions(iterator = it))
+        @test isconverged(r) && r.bestcost == 1.0
+        @test maximum(abs, x) < 1e-6
+        @test r.linearsolves == r.niterations + 1   # the rejected trial and the one retry that reproduces it (8 before)
+    end
+    # A reproduced rise within the tolerance where the model predicted a real reduction is still rejected, until a
+    # trial lowers the cost: the first three costs evaluated are an ulp above the start's (callbackchangesstate, so
+    # that every trial costs through f)
+    for it in (:levenbergmarquardt, :levenbergmarquardt_dtd)
+        n = Ref(0)
+        overshoot(x) = (n[] += 1) <= 3 ? nextfloat(bowl([1.0, 1.0])) : bowl(x)
+        x, r = optimize([1.0, 1.0], HessianObjective(overshoot, bowl_fdf!), OptimizationOptions(iterator = it, callbackchangesstate = true))
+        @test isconverged(r) && r.bestcost == 1.0
+        @test maximum(abs, x) < 1e-6
+        @test r.linearsolves == r.niterations + 3
+    end
+end
