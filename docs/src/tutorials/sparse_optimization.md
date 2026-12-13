@@ -6,7 +6,7 @@ For large-scale problems (e.g. chain systems, pose graphs, bundle adjustment, sp
 
 When `H::SparseMatrixCSC` is provided:
 - `SecondOrderOptimization.jl` automatically ensures all diagonal entries are structurally present (for Levenberg-Marquardt damping) and pre-computes `diag_inds` for $O(n)$ diagonal updates.
-- Symbolic factorization is performed once during workspace initialization via `LDLFactorizations.ldl_analyze`, and numerical factorization (`LDLFactorizations.ldl_factorize!`) runs in-place without heap allocations inside the loop.
+- Symbolic factorization is performed once during workspace initialization, and numerical factorization runs in place inside the loop. With `linsolver = :auto` (from DampedLinearSolve 0.2.1) or `:cholesky` that is CHOLMOD's supernodal Cholesky, which allocates a little inside SuiteSparse; with `:ldl` it is `LDLFactorizations.jl` (`ldl_analyze`, then `ldl_factorize!`), which allocates nothing.
 
 ```julia
 using SecondOrderOptimization
@@ -55,8 +55,8 @@ You can select the sparse linear solver backend via the `linsolver` keyword argu
 
 | Solver Symbol | Backend | Solver Class | Recommended Use Case | Setup |
 | :--- | :--- | :--- | :--- | :--- |
-| `:auto` / `:ldl` | `LDLFactorizations.jl` | Direct $LDL^T$ | Small to medium sparse systems ($< 10^5$ DoF); zero allocation during solve | Built-in |
-| `:cholesky` | `SparseArrays.CHOLMOD` | Direct Supernodal Cholesky | Sparse positive-definite systems; leverages native CHOLMOD $\lambda$ shift | Built-in |
+| `:ldl` | `LDLFactorizations.jl` | Direct $LDL^T$ | Small sparse systems, or telling an indefinite matrix apart (`Indefinite`); zero allocation during solve; single-threaded, slow on a factor with much fill | Built-in |
+| `:auto` / `:cholesky` | `SparseArrays.CHOLMOD` | Direct Supernodal Cholesky (`:auto` is LDLᵀ before DampedLinearSolve 0.2.1, and for `Float32` where CHOLMOD is `Float64` only) | Sparse positive-definite systems; leverages native CHOLMOD $\lambda$ shift | Built-in |
 | `:qr` | `SuiteSparse.SPQR` | Direct Column-Pivoted QR | Rank-deficient sparse systems | Built-in |
 | `:pardiso` | `Pardiso.jl` | Direct Multi-Threaded Factorization | Large sparse systems ($10^4\text{--}10^6$ DoF) leveraging multi-core CPUs (MKL / Panua) | `using Pardiso` |
 | `:cg` | `Krylov.jl` | Iterative Conjugate Gradient | Ultra large-scale SPD systems ($10^5\text{--}10^7$ DoF) or when direct fill-in exhausts RAM | `using Krylov` |
