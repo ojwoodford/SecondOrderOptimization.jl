@@ -93,7 +93,8 @@ const PR_ITERATORS = (:newton, :levenbergmarquardt, :levenbergmarquardt_dtd, :do
         hasproperty(iteratedata, :lambda) && @test iteratedata.lambda isa Float64
         # Zero allocation per iteration: a warm run with the workspace allocates nothing (the sparse
         # Schur system's CHOLMOD allocates inside SuiteSparse, rules.md 21)
-        if !(kind === :schursparse && pr_linsolver(kind) === :auto)
+        cholmod = hasproperty(data.linsystem, :solver_ws) && data.linsystem.solver_ws isa SparseArrays.CHOLMOD.Factor
+        if !(kind === :schursparse && pr_linsolver(kind) === :auto) && !cholmod
             warm(x, obj, o, w) = @allocated optimize!(x, obj, o; workspace = w)
             warm(copy(x0), obj32, opts, ws)
             @test warm(copy(x0), obj32, opts, ws) == 0
