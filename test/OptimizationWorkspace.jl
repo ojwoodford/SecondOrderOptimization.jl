@@ -75,7 +75,8 @@ end
     x_buf .= x0_vec
     allocs_sp = sparse_allocs(x_buf, HessianObjective(quad_cost, quad_fdf!; H = H_sparse), opts_sparse, ws_sp)
     @test ws_sp.data.data.variables !== ws_sp.data.data.varnext
-    @test allocs_sp == 0
+    # CHOLMOD (sparse :auto from DampedLinearSolve 0.2.1) allocates inside SuiteSparse (rules.md 21)
+    ws_sp.data.data.linsystem.solver_ws isa SparseArrays.CHOLMOD.Factor || @test allocs_sp == 0
 
     # B7: block vectors with the same type and total dimension but different block layouts
     # must not share a cached workspace

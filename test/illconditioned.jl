@@ -1,4 +1,5 @@
 using SecondOrderOptimization, SparseArrays, LinearAlgebra, Test
+using DampedLinearSolve: makehessiansystem, getb, dampen!, solve!, max_diag, Success
 
 # Iterators on problems whose Hessian spans more than the solver resolves
 
@@ -34,14 +35,42 @@ end
     # iteration 2 (the exact JᵀJ is positive definite, its smallest eigenvalue about 79). A first shift
     # of 1e-4·max_diag (6.9e14) gave a step of norm 3e-12, which ended the run as converged at a
     # cost of 4.7. A shift of eps·max_diag (about 1.5e3), which any positive-definite matrix solves
-    # at, is tried first.
+    # at, is tried first. This run is the one the failure was found on, with LDLᵀ (sparse `:auto` before DampedLinearSolve
+    # 0.2.1). Whether undamped Newton then reaches 1e-5 depends on the rounding path: with CHOLMOD its first steps are
+    # better, but from a cost of 0.037 the normal equations' step (cond(JᵀJ) past 1/eps, relative residual about 0.7%)
+    # raises the cost, and Newton stops on its failure limit. IC1b exercises the retry with both solvers.
     @testset "IC1: a failure from rounding is retried at eps times the diagonal first" begin
         obj = odebvp_objective(32768)
         for iter in (:dogleg, :newton)
-            opts = OptimizationOptions(iterator = iter, reldcost = 1e-8, dstep = 1e-8, gtol = 1e-8, maxiters = 500)
+            opts = OptimizationOptions(iterator = iter, reldcost = 1e-8, dstep = 1e-8, gtol = 1e-8, maxiters = 500, linsolver = :ldl)
             _, r = optimize(zeros(32768), obj, opts)
             @test r.niterations > 3
             @test r.bestcost < 1e-5
+        end
+    end
+
+    # IC1b: at u = 0.1 the undamped factorization of the same problem's JᵀJ fails from rounding for both sparse direct
+    # solvers, LDLᵀ (Indefinite) and CHOLMOD (NotPositiveDefinite), and succeeds at the eps·max_diag shift. So the first
+    # step of Newton and of dogleg is the probe's: a full step (norm about 7) that cuts the cost from 1.2e16 to about
+    # 1.5e3, where the old first shift of 1e-4·max_diag gave a negligible step.
+    @testset "IC1b: the eps retry, with LDLᵀ and with CHOLMOD" begin
+        n = 32768
+        obj = odebvp_objective(n)
+        x0 = fill(0.1, n)
+        H = copy(obj.H); g = zeros(n)
+        f0 = obj.fdf!(g, H, x0)
+        for s in (:ldl, :cholesky)
+            ls = makehessiansystem(copy(H), s); getb(ls) .= g
+            dampen!(ls, 0.0)
+            @test solve!(ls, s) != Success
+            dampen!(ls, eps() * max_diag(ls))
+            @test solve!(ls, s) == Success
+            for iter in (:newton, :dogleg)
+                x, r = optimize(copy(x0), obj, OptimizationOptions(iterator = iter, maxiters = 1, linsolver = s))
+                @test r.niterations == 1
+                @test r.bestcost < 1e-10 * f0
+                @test norm(x - x0) > 1
+            end
         end
     end
 
