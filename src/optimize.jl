@@ -130,19 +130,31 @@ function optimize_internal!(x, obj::AnyObjective, options::OptimizationOptions, 
     else
         checkbuild(x, obj)
         ls = isnothing(workspace) ? objective_linearsystem(x, obj, options.linsolver) : workspace_linearsystem(x, obj, options.linsolver)
-        data = OptimizationInternal(ls, x, startstats, options.collectstats, linearizer(obj))
-        iteratedata = construct(options.iterator, ls, options.callbackchangesstate)
-        # The runs below through a barrier: where the system's type is decided at run time (a static Jacobian system's
-        # size), the state's is not inferred, and a direct call was inferred for an abstract state, compiling the whole
-        # loop for abstract types too (invalidated whenever a package adds a method to a function of Base). Where it is
-        # inferred, the barrier costs one dynamic call per new state, which is built here anyway.
-        if !isnothing(workspace)
-            cache = RunCache(data, iteratedata)
-            storeworkspace!(workspace, cachekey(x, options, structure), cache)
-            workspace.data === cache && return Base.inferencebarrier(run_first_cached!)(cache, data, iteratedata, x, obj.f, linearizer(obj), options, callback)::Tuple{typeof(x), OptimizationResult}
-        end
-        return Base.inferencebarrier(run_optimize)(data, iteratedata, x, obj.f, linearizer(obj), options, callback)::Tuple{typeof(x), OptimizationResult}
+        return run_new(ls, x, obj, options, callback, workspace, structure, startstats)
     end
+end
+# The run on a new system. Where the system's type is decided at run time (a static Jacobian system's size, a Schur
+# system's eliminated block), a direct call was inferred for an abstract system, compiling the whole loop for abstract
+# types too (invalidated whenever a package adds a method to a function of Base). There the run goes through a barrier,
+# placed before the state is built so that only the system and the arguments are boxed; where the system's type is
+# inferred, the call is direct. Which applies is decided at compile time, from the inferred type of the system.
+function run_new(ls, x, obj::AnyObjective, options::OptimizationOptions, callback::CB, workspace::WS, structure, startstats::Stats) where {CB, WS}
+    if isconcretetype(new_systemtype(x, obj, options, workspace))
+        return run_new!(ls, x, obj, options, callback, workspace, structure, startstats)
+    end
+    return Base.inferencebarrier(run_new!)(ls, x, obj, options, callback, workspace, structure, startstats)::Tuple{typeof(x), OptimizationResult}
+end
+new_systemtype(x, obj, options, ::Nothing) = Base.promote_op(objective_linearsystem, typeof(x), typeof(obj), typeof(options.linsolver))
+new_systemtype(x, obj, options, workspace) = Base.promote_op(workspace_linearsystem, typeof(x), typeof(obj), typeof(options.linsolver))
+function run_new!(ls, x, obj::AnyObjective, options::OptimizationOptions, callback::CB, workspace::WS, structure, startstats::Stats) where {CB, WS}
+    data = OptimizationInternal(ls, x, startstats, options.collectstats, linearizer(obj))
+    iteratedata = construct(options.iterator, ls, options.callbackchangesstate)
+    if !isnothing(workspace)
+        cache = RunCache(data, iteratedata)
+        storeworkspace!(workspace, cachekey(x, options, structure), cache)
+        workspace.data === cache && return run_first_cached!(cache, data, iteratedata, x, obj.f, linearizer(obj), options, callback)
+    end
+    return run_optimize(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
 end
 
 # A run on a workspace: its state is built round what the workspace caches. Of what the run leaves, only the variable
