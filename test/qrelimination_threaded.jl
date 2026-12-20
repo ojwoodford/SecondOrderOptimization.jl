@@ -1,12 +1,11 @@
 using SecondOrderOptimization, BlockLinearSystems, Krylov, SparseArrays, LinearAlgebra, Static, Random, Test
-using Polyester   # BlockLinearSystems' kernels thread only with Polyester loaded
+using Polyester   # BlockLinearSystems' kernels thread only with Polyester loaded (a dependency from BlockLinearSystems 0.3.10)
 using SecondOrderOptimization: dampen!, zero!, Success, NotPositiveDefinite, check_linear_system   # internal names
 using SecondOrderOptimization: getA, getb, getx, solve!
 include("fixtures/load.jl"); loadfixtures("tp3.jl")
 const SOO = SecondOrderOptimization
 
     @testset "Threaded elimination: the same steps; allocation" begin
-        @test Base.get_extension(BlockLinearSystems, :PolyesterExt) !== nothing
         begin
             # One chunk per thread and no work floor, so that on more than one thread the kernels run threaded
             # (rules.md 30)

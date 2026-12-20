@@ -132,12 +132,16 @@ function optimize_internal!(x, obj::AnyObjective, options::OptimizationOptions, 
         ls = isnothing(workspace) ? objective_linearsystem(x, obj, options.linsolver) : workspace_linearsystem(x, obj, options.linsolver)
         data = OptimizationInternal(ls, x, startstats, options.collectstats, linearizer(obj))
         iteratedata = construct(options.iterator, ls, options.callbackchangesstate)
+        # The runs below through a barrier: where the system's type is decided at run time (a static Jacobian system's
+        # size), the state's is not inferred, and a direct call was inferred for an abstract state, compiling the whole
+        # loop for abstract types too (invalidated whenever a package adds a method to a function of Base). Where it is
+        # inferred, the barrier costs one dynamic call per new state, which is built here anyway.
         if !isnothing(workspace)
             cache = RunCache(data, iteratedata)
             storeworkspace!(workspace, cachekey(x, options, structure), cache)
-            workspace.data === cache && return run_first_cached!(cache, data, iteratedata, x, obj.f, linearizer(obj), options, callback)
+            workspace.data === cache && return Base.inferencebarrier(run_first_cached!)(cache, data, iteratedata, x, obj.f, linearizer(obj), options, callback)::Tuple{typeof(x), OptimizationResult}
         end
-        return run_optimize(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
+        return Base.inferencebarrier(run_optimize)(data, iteratedata, x, obj.f, linearizer(obj), options, callback)::Tuple{typeof(x), OptimizationResult}
     end
 end
 
