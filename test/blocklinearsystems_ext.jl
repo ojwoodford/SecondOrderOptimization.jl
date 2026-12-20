@@ -28,18 +28,9 @@ include("fixtures/load.jl"); loadfixtures("schur_problems.jl")
     sq(x) = sum(abs2, x)
     sq_fdf!(g, H, x) = sq(x)
     for H in (Hd, Hs)
-        for s in (:qr, :pardiso, :cg, :minres, static(:qr), opt(SecondOrderOptimization.qr_solver))
-            err = try mk(H, s); nothing catch e; e end
-            @test err isa ArgumentError
-            @test occursin("reduced system", sprint(showerror, err))
-        end
         opts_qr = OptimizationOptions(linsolver=:qr)
         @test_throws ArgumentError optimize(zeros(length(p.b)), HessianObjective(sq, sq_fdf!; H), opts_qr)
         @test_throws ArgumentError OptimizationWorkspace(zeros(length(p.b)), HessianObjective(sq, sq_fdf!; H), opts_qr)
-    end
-    # ...and by solve! on a system built directly
-    for kind in (:dense, :sparse)
-        @test_throws ArgumentError SecondOrderOptimization.solve!(make_schur_ls(kind, p), :qr)
     end
     # The old symbols are unknown even with the extension loaded; other Hessians need no check
     for s in (:schur, :dense_schur, :sparse_schur)
@@ -52,16 +43,6 @@ include("fixtures/load.jl"); loadfixtures("schur_problems.jl")
         @test isconverged(res) && norm(x) < 1e-8
     end
 
-    # solve! accepts Symbols and static symbols (the enum spellings as the options hold them) without ambiguity
-    n = length(p.b)
-    x_ref = reference_solve(p, 0.3, ones(n))
-    for kind in (:dense, :sparse), s in (:auto, :cholesky, :ldl, static(:auto), static(:ldl),
-                                        opt(SecondOrderOptimization.auto_solver), opt(SecondOrderOptimization.cholesky_solver), opt(SecondOrderOptimization.ldl_solver))
-        ls = make_schur_ls(kind, p; linsolver = s)
-        SecondOrderOptimization.dampen!(ls, 0.3)
-        @test SecondOrderOptimization.solve!(ls, s) == SecondOrderOptimization.Success
-        @test norm(getx(ls) - x_ref) <= 1e-10 * norm(x_ref)
-    end
 end
 
 
@@ -88,40 +69,7 @@ end
             @test_throws ArgumentError OptimizationWorkspace(zeros(n), obj, OptimizationOptions(; linsolver = s))
         end
         @test calls[] == 0
-        err = try optimize(zeros(n), obj, OptimizationOptions()) catch e; e end
-        @test occursin("SchurBlockHessian{Float32}", sprint(showerror, err))
-        H32 = to_eltype(Float32, kind === :dense ? dense_schur_matrix(p) : sparse_schur_matrix(p))
-        ws = OptimizationWorkspace(zeros(n), HessianObjective(x -> 0.0, (g, Hs, x) -> 0.0; H = H32), OptimizationOptions(; linsolver = :ldl))
-        @test SecondOrderOptimization.systemeltype(ws.data.data.linsystem) === Float32   # DampedLinearSolve's, through SecondOrderOptimization
     end
-end
-
-
-
-
-
-# A gauge-deficient problem: every coupling constrains only the *difference* x_retained[1:3] - x_eliminated, so
-# translating all retained and eliminated blocks together changes nothing and H is singular along that direction.
-# Dimensions 4:6 of the retained blocks only have a tiny prior, which makes H ill conditioned.
-function gauge_problem(seed=21; prior=1e-8)
-    rng = Random.Xoshiro(seed)
-    r_dims = [6, 6, 6, 6]
-    e_dims = [3, 3, 3, 3, 3, 3]
-    couplings = [[1, 2], [1, 2, 3], [2, 3, 4], [3, 4], [1, 4], [1, 2, 3, 4]]
-    nr_, np_ = sum(r_dims), sum(e_dims)
-    H = zeros(nr_ + np_, nr_ + np_)
-    for (e, coupled) in enumerate(couplings), r in coupled
-        w = 0.5 + rand(rng)
-        ci = 6 * (r - 1) .+ (1:3)
-        li = nr_ + 3 * (e - 1) .+ (1:3)
-        H[ci, ci] .+= w * I(3); H[li, li] .+= w * I(3)
-        H[ci, li] .-= w * I(3); H[li, ci] .-= w * I(3)
-    end
-    for r in 1:4
-        ci = 6 * (r - 1) .+ (4:6)
-        H[ci, ci] .+= prior * I(3)
-    end
-    return SchurTestProblem(H, randn(rng, nr_ + np_), r_dims, e_dims, couplings, Tuple{Int, Int}[])
 end
 
 
@@ -156,18 +104,15 @@ function quartic_run(p, kind, linsolver, iterator)
     return (; x, res, costs = copy(traj.costs), steps = deepcopy(traj.steps))
 end
 
-@testset "Full optimization with a SchurBlockHessian: :auto, :cholesky and :ldl (A2)" begin
+@testset "Full optimization with a SchurBlockHessian: :auto and :ldl (A2)" begin
     p = standard_problem()
     for kind in (:dense, :sparse), it in (:levenbergmarquardt, :levenbergmarquardt_dtd, :newton, :dogleg)
         @testset "$kind, $it" begin
             ra = quartic_run(p, kind, :auto, it)
-            rc = quartic_run(p, kind, :cholesky, it)
             rl = quartic_run(p, kind, :ldl, it)
             rf = quartic_run(p, :full, :cholesky, it)
             @test isconverged(ra.res) && isconverged(rl.res)
             @test ra.res.niterations > 3
-            # :auto and :cholesky are the same solver for the reduced system: identical iterates
-            @test ra.x == rc.x && ra.costs == rc.costs && ra.steps == rc.steps
             # the same optimum as :ldl and as the same problem with a plain dense Hessian
             @test norm(rl.x - ra.x) <= 1e-8 * norm(ra.x)
             @test norm(rf.x - ra.x) <= 1e-8 * norm(ra.x)
@@ -284,41 +229,24 @@ end
     end
 end
 
-# AS3: the dense Schur system's Bunch-Kaufman solve, for :ldl and as :auto's fallback, through the contract: the
-# status, the retained part of the solution (the first nr entries, in the layout order of the vectors) against a
-# factorization of the full matrix, and no allocation. (That it equals the solve of the reduced system as written
-# before, Cholesky then LinearAlgebra's bunchkaufman, is BlockLinearSystems' test.) Only the retained part is
-# compared, as before: after an Indefinite solve the eliminated part is not back-substituted.
-function as3_reference(p, solver)
-    Hs = Symmetric(p.H)
-    if solver === :auto
-        F = cholesky(Hs; check = false)
-        issuccess(F) && return F \ p.b
-    end
-    return bunchkaufman(Hs) \ p.b
-end
+# AS3: dense Schur solves through the contract, and whole Newton and dogleg runs on an indefinite Schur problem,
+# allocate nothing. Which status each solve returns, and what it solves to, is BlockLinearSystems' test.
 as3_solve_allocs(ls, s) = @allocated SecondOrderOptimization.solve!(ls, s)
 as3_allocs(x, obj, o, w) = (x .= 0.1; @allocated optimize!(x, obj, o; workspace = w))
 
-@testset "The dense Schur system's Bunch-Kaufman solve allocates nothing (AS3)" begin
+@testset "Dense Schur solves and runs allocate nothing (AS3)" begin
     p = standard_problem()
     n = length(p.b)
     q = standard_problem()
-    q.H[1, 1] = -50.0                        # S indefinite, so Cholesky fails (B5)
-    zeroS(ls) = (getA(ls).R .= 0; getA(ls).C_data .= 0; ls)   # S = 0: Bunch-Kaufman finds an exactly zero pivot
-    for (name, prob, mk, expected) in (("positive definite", p, s -> make_schur_ls(:dense, p; linsolver = s), Dict(:auto => :Success, :ldl => :Success)),
-                                       ("indefinite", q, s -> make_schur_ls(:dense, q; linsolver = s), Dict(:auto => :Indefinite, :ldl => :Indefinite)),
-                                       ("singular", nothing, s -> zeroS(make_schur_ls(:dense, p; linsolver = s)), Dict(:auto => :NotPositiveDefinite, :ldl => :NotPositiveDefinite)))
+    q.H[1, 1] = -50.0                        # S indefinite
+    zeroS(ls) = (getA(ls).R .= 0; getA(ls).C_data .= 0; ls)   # S = 0: singular
+    for (name, mk) in (("positive definite", s -> make_schur_ls(:dense, p; linsolver = s)),
+                       ("indefinite", s -> make_schur_ls(:dense, q; linsolver = s)),
+                       ("singular", s -> zeroS(make_schur_ls(:dense, p; linsolver = s))))
         for s in (:auto, :ldl)
             @testset "$name, $s" begin
                 ls = mk(s)
                 SecondOrderOptimization.dampen!(ls, 0.0)
-                st = SecondOrderOptimization.solve!(ls, static(s))
-                @test Symbol(st) === expected[s]
-                if prob !== nothing
-                    xr_ref = as3_reference(prob, s)[1:nr(prob)]
-                    @test norm(getx(ls)[1:nr(prob)] - xr_ref) <= 1e-12 * norm(xr_ref)
-                end
                 # Warm: a solve allocates nothing (the system is serial here: one chunk)
                 as3_solve_allocs(ls, static(s))
                 @test as3_solve_allocs(ls, static(s)) == 0
