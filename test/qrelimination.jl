@@ -1,5 +1,5 @@
 using SecondOrderOptimization, BlockLinearSystems, Krylov, SparseArrays, LinearAlgebra, Static, Random, Test
-using Polyester   # BlockLinearSystems' kernels thread only with Polyester loaded
+using Polyester   # BlockLinearSystems' kernels thread only with Polyester loaded (a dependency from BlockLinearSystems 0.3.10)
 using SecondOrderOptimization: dampen!, zero!, Success, NotPositiveDefinite, check_linear_system   # internal names
 using SecondOrderOptimization: getA, getb, getx, solve!
 include("fixtures/load.jl"); loadfixtures("tp3.jl")
