@@ -25,7 +25,7 @@ end
         data, cost = trialcost!!(data, f)
         return tl, data, cost
     end
-    trial = sharex(tl.trial, data.linsystem)
+    trial = trialtarget(fdf!, tl.trial, data.linsystem)
     cost = 0.0
     ns = @elapsed_ns_if collectsstats(data) ((trial, cost) = linearizesystem!!(fdf!, trial, data.varnext, data.scratch))
     return TrialLinearization(trial, cost, true), withfield(data, Val(:gradients), data.gradients + ns), cost

@@ -64,12 +64,39 @@ end
     cost = @inline fdf!(g, H, x)
     return setsystem(ls, g, H), cost
 end
+# A constant Hessian (`HessianObjective`'s `constanthessian`). The run's linearization is `ConstantHessian(fdf!)`, of
+# which the loop calls `fdf!` itself once, at the start, and hands the iterators `GradientOnly(fdf!)`: that sets the
+# cost and the gradient of a system whose `A` stays as it is. For any other linearization both are the identity.
+struct ConstantHessian{FDF}
+    fdf!::FDF
+end
+struct GradientOnly{FDF}
+    fdf!::FDF
+end
+@inline firstlinearization(lin) = lin
+@inline firstlinearization(lin::ConstantHessian) = lin.fdf!
+@inline laterlinearization(lin) = lin
+@inline laterlinearization(lin::ConstantHessian) = GradientOnly(lin.fdf!)
+@inline function linearizesystem!!(::True, lin::GradientOnly{<:ValueLinearization}, ls, x, scratch)
+    cost, g = @inline lin.fdf!.fdf(x, nothing)
+    return setgradient(ls, g), cost
+end
+@inline function linearizesystem!!(::True, lin::GradientOnly, ls, x, scratch)
+    g = fill!(scratch[1], 0.0)
+    cost = @inline lin.fdf!(g, nothing, x)
+    return setgradient(ls, g), cost
+end
+# The system a trial linearization is written into, undamped: the spare, or, for a gradient alone, the current system
+# with the Hessian it has (the spare's own holds none, or a previous run's)
+@inline trialtarget(lin, trial, ls) = sharex(trial, ls)
+@inline trialtarget(::GradientOnly, trial, ls) = dampen!!(ls, 0.0)
 # What the adapter hands an in-place `fdf!`: the types the static system's storage had (an MVector in Float64 and an
 # MMatrix in the system's element type), zeroed
 @inline adapterbuffers(::StaticVector{N}, ::Type{T}) where {N, T} = zero(MVector{N, Float64}), zero(MMatrix{N, N, T})
 # The state's storage for the adapter: for an in-place linearization of a value system only
 adapterscratch(::False, lin, ls) = nothing
 adapterscratch(::True, ::Union{Nothing, ValueLinearization}, ls) = nothing
+adapterscratch(b::True, lin::ConstantHessian, ls) = adapterscratch(b, lin.fdf!, ls)
 adapterscratch(::True, lin, ls) = adapterbuffers(getb(ls), systemeltype(ls))
 
 @inline function computelinearization!!(data, fdf!::FDF, x) where FDF

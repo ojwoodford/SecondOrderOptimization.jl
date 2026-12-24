@@ -34,12 +34,22 @@ function checkentry(x, obj::HessianObjective, options::OptimizationOptions)
     return nothing
 end
 checkentry(x, obj::JacobianObjective, options::OptimizationOptions) = checkobjective(x, obj, options)
-checkbuild(x, obj::HessianObjective) = checkhessian(obj.H, dynamic(nvars(x)))
-# A value linearization needs a static system: H = nothing with a static x0 (the optimizer's static rule), or a static
-# prototype
-function checkbuild(x, obj::HessianObjective{<:Any, <:ValueLinearization})
+function checkbuild(x, obj::HessianObjective)
     checkhessian(obj.H, dynamic(nvars(x)))
-    (isnothing(obj.H) ? usesstaticsystem(x) : obj.H isa StaticMatrix) || throw(ArgumentError("A ValueLinearization needs a static " *
+    checkstatic(x, obj)
+    return nothing
+end
+# A value linearization needs a static system: H = nothing with a static x0 (the optimizer's static rule), or a static
+# prototype. So, for now, does a constant Hessian.
+hasstaticsystem(x, obj::HessianObjective) = isnothing(obj.H) ? usesstaticsystem(x) : obj.H isa StaticMatrix
+function checkstatic(x, obj::HessianObjective)
+    !dynamic(obj.constanthessian) || hasstaticsystem(x, obj) || throw(ArgumentError("constanthessian = static(true) needs a static " *
+        "linear system: x0 of static size with at most $MAX_STATIC_SYSTEM variables and H = nothing, or a static Hessian prototype " *
+        "(an SMatrix or MMatrix). Here x0 is a $(typeof(x)) and H a $(typeof(obj.H)); leave the Hessian undeclared instead."))
+    return nothing
+end
+function checkstatic(x, obj::HessianObjective{<:Any, <:ValueLinearization})
+    hasstaticsystem(x, obj) || throw(ArgumentError("A ValueLinearization needs a static " *
         "linear system: x0 of static size with at most $MAX_STATIC_SYSTEM variables and H = nothing, or a static Hessian prototype " *
         "(an SMatrix or MMatrix). Here x0 is a $(typeof(x)) and H a $(typeof(obj.H)); use an in-place fdf!(g, H, x) instead."))
     return nothing
@@ -51,13 +61,17 @@ objective_linearsystem(x, obj::HessianObjective, linsolver) = hessian_linearsyst
 objective_linearsystem(x, obj::JacobianObjective, linsolver) = makejacobiansystem(obj.J, systemsize(x), linsolver)
 hessian_linearsystem(x, ::Nothing, linsolver) = makehessiansystem(systemsize(x), linsolver)
 hessian_linearsystem(x, H, linsolver) = makehessiansystem(H, linsolver)
-objective_structure(obj::HessianObjective) = obj.H
+objective_structure(obj::HessianObjective) = hessian_structure(obj.constanthessian, obj.H)
+hessian_structure(::False, H) = H
+hessian_structure(::True, H) = ConstantHessianStructure(H)
 objective_structure(obj::JacobianObjective) = jacobian_structure(obj.J)
 jacobian_structure(J::Integer) = JacobianStructureKey(jacobian_nrows(J))
 jacobian_structure(J::Matrix) = JacobianStructureKey(jacobian_nrows(J), eltype(J))
 jacobian_structure(J::SparseMatrixCSC) = SparseJacobianPattern(J)
 jacobian_structure(J) = JacobianPrototypeKey(structurekey(J))
-linearizer(obj::HessianObjective) = obj.fdf!
+linearizer(obj::HessianObjective) = hessian_linearizer(obj.constanthessian, obj.fdf!)
+hessian_linearizer(::False, fdf!) = fdf!
+hessian_linearizer(::True, fdf!) = ConstantHessian(fdf!)
 linearizer(obj::JacobianObjective) = JacobianLinearize(obj.resjac!)
 
 # How the iterators and the outer loop drive a Jacobian system unchanged: they call
@@ -215,12 +229,13 @@ end
 
 # The loop. The state `data` and the iterator's data are values: the loop rebinds what each function returns, and
 # returns both with the termination bits.
-@inline function optimizeloop!!(data::D, iteratedata::ID, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
+@inline function optimizeloop!!(data::D, iteratedata::ID, f::F, lin::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
     stoptime = typemax(UInt64) - options.maxtime <= Base.time_ns() ? typemax(UInt64) : Base.time_ns() + options.maxtime
     stalls = 0       # consecutive iterations without a significant improvement of the best cost
     rose = false    # whether the previous iteration raised the cost (for the best-point bookkeeping)
 
-    data, cost = @inline computelinearization!!(data, fdf!, data.variables)
+    data, cost = @inline computelinearization!!(data, firstlinearization(lin), data.variables)
+    fdf! = laterlinearization(lin)   # what every linearization of the run after the first calls
     data = withfield(withfield(data, Val(:startcost), cost), Val(:bestcost), cost)
     refcost = cost  # the best cost when `stalls` was last reset
     lowsince = Inf  # the lowest cost of the iterations since then (excluding the one that reset it)

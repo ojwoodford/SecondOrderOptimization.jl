@@ -87,6 +87,19 @@ Base.:(==)(a::JacobianPrototypeKey, b::JacobianPrototypeKey) = a.key == b.key
 Base.hash(k::JacobianPrototypeKey, h::UInt) = hash((JacobianPrototypeKey, k.key), h)
 h_structure_key(k::JacobianPrototypeKey) = k
 
+# The structure of a Hessian declared constant: its prototype's, wrapped so that a workspace built for a declared
+# objective is never reused for an undeclared one, nor the reverse
+struct ConstantHessianStructure{HM}
+    H::HM
+end
+struct ConstantHessianKey{K}
+    key::K
+end
+Base.:(==)(a::ConstantHessianKey, b::ConstantHessianKey) = a.key == b.key
+Base.hash(k::ConstantHessianKey, h::UInt) = hash((ConstantHessianKey, k.key), h)
+h_structure_key(s::ConstantHessianStructure) = ConstantHessianKey(h_structure_key(s.H))
+hkeyvalid(key::ConstantHessianKey, s::ConstantHessianStructure) = hkeyvalid(key.key, s.H)
+
 # A `Vector` of variable blocks of one type and total dimension can still differ in the number
 # and sizes of its blocks (e.g. two 3-vectors versus three 2-vectors), so key on those too.
 blocklayout_key(x0) = nothing
