@@ -18,12 +18,13 @@ CHProblem(scale = 1.0) = CHProblem(scale * CH_J, [0, 0, 0])
 @noinline ch_cost(p, x) = (r = ch_residual(p, x); 0.5 * dot(r, r))
 @noinline ch_gradient(p, x) = p.J' * ch_residual(p, x)
 @noinline ch_hessian(p) = p.J' * p.J
+@inline ch_addhessian!(H, p) = (H .+= ch_hessian(p); nothing)
 ch_f(p) = x -> (p.calls[1] += 1; ch_cost(p, x))
 # In place, and by value: the calls with `nothing` for the Hessian are the gradient alone
 struct CHInPlace{P}
     p::P
 end
-@inline (o::CHInPlace)(g, H, x) = (o.p.calls[2] += 1; g .+= ch_gradient(o.p, x); H .+= ch_hessian(o.p); ch_cost(o.p, x))
+@inline (o::CHInPlace)(g, H, x) = (o.p.calls[2] += 1; @assert all(iszero, H); g .+= ch_gradient(o.p, x); ch_addhessian!(H, o.p); ch_cost(o.p, x))
 @inline (o::CHInPlace)(g, ::Nothing, x) = (o.p.calls[3] += 1; @assert all(iszero, g); g .+= ch_gradient(o.p, x); ch_cost(o.p, x))
 struct CHByValue{P}
     p::P
@@ -115,15 +116,113 @@ end
     # An undeclared objective is as it was: the same size, and the user's function is what the loop calls
     @test sizeof(HessianObjective(f, fdf!)) == sizeof((f, fdf!))
     @test SecondOrderOptimization.linearizer(HessianObjective(f, fdf!)) === fdf!
-    # A system that is not static is refused before anything is evaluated
-    for (x0, H) in ((zeros(3), nothing), (zeros(3), zeros(3, 3)), (CH_X0, zeros(3, 3)), (zeros(3), sparse(1.0I, 3, 3)), (zeros(SVector{40}), nothing))
-        obj = HessianObjective(f, fdf!; H, constanthessian = static(true))
-        @test_throws ArgumentError optimize(x0, obj)
-        @test_throws ArgumentError OptimizationWorkspace(x0, obj)
-    end
+    # Another package's prototype is refused before anything is evaluated
+    obj = HessianObjective(f, fdf!; H = Ref(0), constanthessian = static(true))
+    @test_throws ArgumentError optimize(zeros(3), obj)
+    @test_throws ArgumentError OptimizationWorkspace(zeros(3), obj)
     @test p.calls == [0, 0, 0]
 end
 
+# Dense and sparse systems: a larger problem of the same kind, J banded with a full last column, `scale` its size, and a
+# varying Hessian for the tests that need one. H's stored entries are JᵀJ's, both triangles.
+struct CHLarge
+    J::Matrix{Float64}
+    solution::Vector{Float64}
+    calls::Vector{Int}
+end
+function CHLarge(n = 12, scale = 1.0)
+    J = [abs(i - 2j) <= 2 || j == n ? scale * (cos(1.1i * j) + 3 * (i == 2j)) : 0.0 for i in 1:2n, j in 1:n]
+    return CHLarge(J, [sin(2.0j) for j in 1:n], [0, 0, 0])
+end
+CHLarge(p::CHLarge) = CHLarge(p.J, p.solution, [0, 0, 0])
+@noinline ch_residual(p::CHLarge, x) = ch_model(p.J, x) .- ch_model(p.J, p.solution)
+@noinline function ch_addhessian!(H, p::CHLarge)
+    A = p.J' * p.J
+    if H isa SparseMatrixCSC
+        for j in axes(H, 2), k in nzrange(H, j)
+            nonzeros(H)[k] += A[rowvals(H)[k], j]
+        end
+    else
+        H .+= A
+    end
+end
+ch_x0(p::CHLarge) = p.solution .+ [3.0 * cos(5.0j) for j in eachindex(p.solution)]
+ch_prototype(p, storage, T) = storage === :dense ? (T === Float64 ? nothing : zeros(T, length(p.solution), length(p.solution))) :
+    SparseMatrixCSC{T, Int}(sparse(p.J' * p.J .!= 0))
+ch_large(p, storage, constant, T = Float64) = ch_objective(:inplace, p, constant; H = ch_prototype(p, storage, T))
+
+@testset "constant Hessian: declared as undeclared, $storage, :$it, :$ls, callbackchangesstate = $ccs, $T" for storage in (:dense, :sparse), it in CH_ITERATORS,
+        (ls, ccs, T) in ((:auto, false, Float64), (:cholesky, true, Float64), (:ldl, false, Float64), (:qr, false, Float64), (:auto, false, Float32))
+    opts = OptimizationOptions(iterator = it, linsolver = ls, callbackchangesstate = ccs)
+    p, q = CHLarge(), CHLarge()
+    undeclared = ch_run(ch_x0(p), ch_large(p, storage, false, T), opts)
+    declared = ch_run(ch_x0(q), ch_large(q, storage, true, T), opts)
+    same = isequal(declared, undeclared)
+    @test same
+    converged = undeclared[3][3] > 3 && isconverged_ch(undeclared)
+    @test converged
+    @test p.calls[3] == 0 && q.calls == [p.calls[1], 1, p.calls[2] - 1]
+end
+
+# One workspace, runs with different Hessians, stopped after odd and even numbers of accepted steps: a run that used
+# anything kept from the one before it (the factor, the conditioning scale, the spare system's Hessian) would differ
+@testset "constant Hessian: a reused workspace, $storage, :$it, :$ls" for storage in (:dense, :sparse), it in CH_ITERATORS, ls in (:auto, :ldl)
+    opts = OptimizationOptions(iterator = it, linsolver = ls)
+    p1, p2 = CHLarge(), CHLarge(12, 300.0)
+    o1, o2 = ch_large(p1, storage, true), ch_large(p2, storage, true)
+    ws = OptimizationWorkspace(ch_x0(p1), o1, opts)
+    for (o, p, n) in ((o1, p1, 1), (o2, p2, 1000), (o1, p1, 3), (o2, p2, 1000), (o1, p1, 2), (o2, p2, 1), (o1, p1, 1000))
+        opts_ = OptimizationOptions(iterator = it, linsolver = ls, maxiters = n)
+        before = p.calls[2]
+        reused = ch_run(ch_x0(p), o, opts_; workspace = ws)
+        @test p.calls[2] == before + 1
+        same = isequal(reused, ch_run(ch_x0(p), ch_large(CHLarge(p), storage, false), opts_))
+        @test same
+    end
+end
+
+# The problem by functions that allocate nothing
+struct CHQuiet{P, H}
+    p::P
+    A::H
+    r::Vector{Float64}
+    z::Vector{Float64}
+end
+function (o::CHQuiet)(x)
+    mul!(o.z, o.p.J, x)
+    mul!(o.r, o.p.J, o.p.solution)
+    c = 0.0
+    @inbounds for i in eachindex(o.r)
+        o.r[i] = (o.z[i] + 0.15 * sin(o.z[i])) - (o.r[i] + 0.15 * sin(o.r[i]))
+        c += 0.5 * o.r[i]^2
+    end
+    return c
+end
+(o::CHQuiet)(g, ::Nothing, x) = (c = o(x); mul!(g, o.p.J', o.r, 1.0, 1.0); c)
+(o::CHQuiet)(g, H, x) = (H isa SparseMatrixCSC ? copyto!(nonzeros(H), nonzeros(o.A)) : copyto!(H, o.A); o(g, nothing, x))
+function ch_quiet(p, storage, constant)
+    H = ch_prototype(p, storage, Float64)
+    A = p.J' * p.J
+    o = CHQuiet(p, storage === :sparse ? sparse(A) : A, zeros(size(p.J, 1)), zeros(size(p.J, 1)))
+    return HessianObjective(o, o; H, constanthessian = static(constant))
+end
+
+# A run allocates no more for being declared, and with a dense system nothing per iteration
+ch_allocs(x, x0, obj, opts, ws) = (copyto!(x, x0); @allocated optimize!(x, obj, opts; workspace = ws))
+@testset "constant Hessian: allocations, $storage, :$it" for storage in (:dense, :sparse), it in CH_ITERATORS
+    storage === :sparse && VERSION < v"1.12-" && continue # CHOLMOD's solve allocates its result there
+    allocs = map((false, true)) do constant
+        p = CHLarge(); x0 = ch_x0(p); x = copy(x0)
+        obj = ch_quiet(p, storage, constant)
+        ws = OptimizationWorkspace(x, obj, OptimizationOptions(iterator = it))
+        map((2, 5)) do n
+            opts = OptimizationOptions(iterator = it, maxiters = n)
+            ch_allocs(x, x0, obj, opts, ws); ch_allocs(x, x0, obj, opts, ws)
+        end
+    end
+    @test all(allocs[2] .<= allocs[1])
+    storage === :dense && @test allocs[2][1] == allocs[2][2] # CHOLMOD's calls allocate a little at each factorization
+end
 # The kept factor: an iterator that is another, counting the iterations that start without a factor of their Hessian.
 # (An undamped solve factorizes only then, as DampedLinearSolve's tests show.)
 const CH_UNFACTORED = Ref(0)
@@ -134,6 +233,8 @@ for (name, it) in ((:ch_newton, :newton), (:ch_dogleg, :dogleg))
             CHCounting(SecondOrderOptimization.construct(static($(QuoteNode(it))), ls, ccs))
     end
 end
+ch_isvalid(valid::Bool) = valid
+ch_isvalid(valid) = DampedLinearSolve.isset(valid)
 struct CHCounting{I}
     it::I
 end
@@ -141,7 +242,7 @@ SecondOrderOptimization.reset!!(c::CHCounting) = CHCounting(SecondOrderOptimizat
 SecondOrderOptimization.restrictedstep(c::CHCounting) = SecondOrderOptimization.restrictedstep(c.it)
 SecondOrderOptimization.triallinearization(c::CHCounting) = SecondOrderOptimization.triallinearization(c.it)
 function SecondOrderOptimization.iterate!!(c::CHCounting, data, f, fdf!, options)
-    CH_UNFACTORED[] += !DampedLinearSolve.isset(data.linsystem.factor.valid)
+    CH_UNFACTORED[] += !ch_isvalid(data.linsystem.factor.valid)
     it, data, cost = SecondOrderOptimization.iterate!!(c.it, data, f, fdf!, options)
     return CHCounting(it), data, cost
 end

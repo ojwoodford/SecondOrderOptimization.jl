@@ -25,9 +25,8 @@ end
         data, cost = trialcost!!(data, f)
         return tl, data, cost
     end
-    trial = trialtarget(fdf!, tl.trial, data.linsystem)
-    cost = 0.0
-    ns = @elapsed_ns_if collectsstats(data) ((trial, cost) = linearizesystem!!(fdf!, trial, data.varnext, data.scratch))
+    trial, cost = tl.trial, 0.0
+    ns = @elapsed_ns_if collectsstats(data) ((trial, cost) = linearizetrialsystem!!(fdf!, trial, data.linsystem, data.varnext, data.scratch))
     return TrialLinearization(trial, cost, true), withfield(data, Val(:gradients), data.gradients + ns), cost
 end
 
@@ -50,8 +49,8 @@ end
         data, cost = computelinearization!!(data, fdf!, data.variables)
         return tl, data, cost
     end
-    trial = sharex(tl.trial, data.linsystem)
-    return TrialLinearization(data.linsystem, tl.cost, false), withfield(data, Val(:linsystem), trial), tl.cost
+    ls, spare = acceptedsystem(fdf!, tl.trial, data.linsystem)
+    return TrialLinearization(spare, tl.cost, false), withfield(data, Val(:linsystem), ls), tl.cost
 end
 
 # The spare system, for whatever prepares a run's systems (`initlinearization!`), or nothing

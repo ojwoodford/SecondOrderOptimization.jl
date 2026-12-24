@@ -86,10 +86,25 @@ end
     cost = @inline lin.fdf!(g, nothing, x)
     return setgradient(ls, g), cost
 end
-# The system a trial linearization is written into, undamped: the spare, or, for a gradient alone, the current system
-# with the Hessian it has (the spare's own holds none, or a previous run's)
-@inline trialtarget(lin, trial, ls) = sharex(trial, ls)
-@inline trialtarget(::GradientOnly, trial, ls) = dampen!!(ls, 0.0)
+# In place, `zero!!` is not called: it would begin a new Hessian
+@inline function linearizesystem!!(::False, lin::GradientOnly, ls, x, scratch)
+    cost = @inline lin.fdf!(fill!(getb(ls), 0.0), nothing, x)
+    return ls, cost
+end
+# A trial linearization, `trial, cost = linearizetrialsystem!!(lin, trial, ls, x, scratch)`, into the spare `trial`,
+# undamped, and the system the loop moves to when the trial point is accepted, `acceptedsystem(lin, trial, ls)`. For a
+# gradient alone the Hessian is the current system's, never the spare's (which holds none, or a previous run's):
+# - a value: the spare becomes the current system with the new gradient, the kept factor included;
+# - in place: only the spare's gradient is used, and it is copied into the current system, so that there is one `A`, one
+#   conditioning scale and one kept factor, whose validity no second system can miss.
+@inline linearizetrialsystem!!(lin::L, trial, ls, x, scratch) where L = linearizesystem!!(lin, sharex(trial, ls), x, scratch)
+@inline linearizetrialsystem!!(lin::GradientOnly, trial, ls, x, scratch) = gradienttrial!!(fillsbyvalue(ls), lin, trial, ls, x, scratch)
+@inline gradienttrial!!(::True, lin, trial, ls, x, scratch) = linearizesystem!!(lin, dampen!!(ls, 0.0), x, scratch)
+@inline gradienttrial!!(::False, lin, trial, ls, x, scratch) = linearizesystem!!(lin, trial, x, scratch)
+@inline acceptedsystem(lin, trial, ls) = (sharex(trial, ls), ls)
+@inline acceptedsystem(::GradientOnly, trial, ls) = acceptedgradient(fillsbyvalue(ls), trial, ls)
+@inline acceptedgradient(::True, trial, ls) = (sharex(trial, ls), ls)
+@inline acceptedgradient(::False, trial, ls) = (copyto!(getb(ls), getb(trial)); (ls, trial))
 # What the adapter hands an in-place `fdf!`: the types the static system's storage had (an MVector in Float64 and an
 # MMatrix in the system's element type), zeroed
 @inline adapterbuffers(::StaticVector{N}, ::Type{T}) where {N, T} = zero(MVector{N, Float64}), zero(MMatrix{N, N, T})

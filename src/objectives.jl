@@ -56,11 +56,11 @@ gradient alone, passing `nothing` in place of `H`:
 - by value, for a [`ValueLinearization`](@ref), `fdf(x, nothing) -> (cost, g)`.
 
 The gradient is the one at `x`, computed in full: nothing is inferred from the Hessian. The Hessian may differ between
-runs, also on a reused workspace. The Cholesky factor of the undamped Hessian is kept too, so `:newton` and `:dogleg`
-factorize once per run, except with `linsolver = :qr`; a damped solve (Levenberg-Marquardt's, or a shifted retry)
-factorizes as usual. It is a promise that is not checked: with a Hessian that does vary, the steps are those
-of the start's Hessian. The linear system must be static, as for a [`ValueLinearization`](@ref); with any other the
-declaration is an `ArgumentError`.
+runs, also on a reused workspace. With a static system the Cholesky factor of the undamped Hessian is kept too, so
+`:newton` and `:dogleg` factorize once per run, except with `linsolver = :qr`; a damped solve (Levenberg-Marquardt's, or a
+shifted retry) factorizes as usual. The declaration is a promise that is not checked: with a Hessian that does vary, the steps are those
+of the start's Hessian. The linear system must be static, dense or sparse; with another package's prototype (a
+`SchurBlockHessian`) the declaration is an `ArgumentError`.
 
 # The Hessian prototype
 - **Fill both triangles.** `fdf!` must write the full symmetric Hessian. Some solvers read only

@@ -40,12 +40,12 @@ function checkbuild(x, obj::HessianObjective)
     return nothing
 end
 # A value linearization needs a static system: H = nothing with a static x0 (the optimizer's static rule), or a static
-# prototype. So, for now, does a constant Hessian.
+# prototype. A constant Hessian needs one of this package's systems, whose solves leave `A` as it is: not another
+# package's prototype.
 hasstaticsystem(x, obj::HessianObjective) = isnothing(obj.H) ? usesstaticsystem(x) : obj.H isa StaticMatrix
 function checkstatic(x, obj::HessianObjective)
-    !dynamic(obj.constanthessian) || hasstaticsystem(x, obj) || throw(ArgumentError("constanthessian = static(true) needs a static " *
-        "linear system: x0 of static size with at most $MAX_STATIC_SYSTEM variables and H = nothing, or a static Hessian prototype " *
-        "(an SMatrix or MMatrix). Here x0 is a $(typeof(x)) and H a $(typeof(obj.H)); leave the Hessian undeclared instead."))
+    !dynamic(obj.constanthessian) || obj.H isa Union{Nothing, AbstractMatrix} || throw(ArgumentError("constanthessian = static(true) " *
+        "needs a static, dense or sparse Hessian: H = nothing or a matrix, not a $(typeof(obj.H)); leave the Hessian undeclared instead."))
     return nothing
 end
 function checkstatic(x, obj::HessianObjective{<:Any, <:ValueLinearization})
@@ -58,7 +58,7 @@ checkbuild(x, obj::JacobianObjective) = nothing
 # The linear system for the variables `x`: the optimizer decides its size and whether it is static
 # (`systemsize`), and the prototype its storage
 # and, for a constant Hessian, whether it keeps its factor, which the undamped solves of a run then share.
-objective_linearsystem(x, obj::HessianObjective, linsolver) = hessian_linearsystem(x, obj.H, linsolver, obj.constanthessian)
+objective_linearsystem(x, obj::HessianObjective, linsolver) = hessian_linearsystem(x, obj.H, linsolver, hasstaticsystem(x, obj) ? obj.constanthessian : False())
 objective_linearsystem(x, obj::JacobianObjective, linsolver) = makejacobiansystem(obj.J, systemsize(x), linsolver)
 hessian_linearsystem(x, H, linsolver) = hessian_linearsystem(x, H, linsolver, False())
 hessian_linearsystem(x, ::Nothing, linsolver, keepfactor) = makehessiansystem(systemsize(x), linsolver; keepfactor)
