@@ -57,10 +57,13 @@ end
 checkbuild(x, obj::JacobianObjective) = nothing
 # The linear system for the variables `x`: the optimizer decides its size and whether it is static
 # (`systemsize`), and the prototype its storage
-objective_linearsystem(x, obj::HessianObjective, linsolver) = hessian_linearsystem(x, obj.H, linsolver)
+# and, for a constant Hessian, whether it keeps its factor, which the undamped solves of a run then share.
+objective_linearsystem(x, obj::HessianObjective, linsolver) = hessian_linearsystem(x, obj.H, linsolver, obj.constanthessian)
 objective_linearsystem(x, obj::JacobianObjective, linsolver) = makejacobiansystem(obj.J, systemsize(x), linsolver)
-hessian_linearsystem(x, ::Nothing, linsolver) = makehessiansystem(systemsize(x), linsolver)
-hessian_linearsystem(x, H, linsolver) = makehessiansystem(H, linsolver)
+hessian_linearsystem(x, ::Nothing, linsolver, keepfactor) = makehessiansystem(systemsize(x), linsolver; keepfactor)
+hessian_linearsystem(x, H, linsolver, keepfactor) = makehessiansystem(H, linsolver; keepfactor)
+hessian_linearsystem(x, ::Nothing, linsolver, ::False) = makehessiansystem(systemsize(x), linsolver)
+hessian_linearsystem(x, H, linsolver, ::False) = makehessiansystem(H, linsolver)
 objective_structure(obj::HessianObjective) = hessian_structure(obj.constanthessian, obj.H)
 hessian_structure(::False, H) = H
 hessian_structure(::True, H) = ConstantHessianStructure(H)

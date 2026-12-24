@@ -1,5 +1,5 @@
 using SecondOrderOptimization, LinearAlgebra, SparseArrays, Static, StaticArrays, Test
-using DampedLinearSolve: getA, getb, getx
+using DampedLinearSolve: DampedLinearSolve, getA, getb, getx
 
 # A Hessian declared constant (`HessianObjective`'s `constanthessian`). The problem is a residual with a fixed
 # Jacobian J that is only close to its derivative, as in an inverse-compositional alignment: g = Jᵀr(x) and H = JᵀJ, so
@@ -122,4 +122,39 @@ end
         @test_throws ArgumentError OptimizationWorkspace(x0, obj)
     end
     @test p.calls == [0, 0, 0]
+end
+
+# The kept factor: an iterator that is another, counting the iterations that start without a factor of their Hessian.
+# (An undamped solve factorizes only then, as DampedLinearSolve's tests show.)
+const CH_UNFACTORED = Ref(0)
+for (name, it) in ((:ch_newton, :newton), (:ch_dogleg, :dogleg))
+    @eval begin
+        SecondOrderOptimization.iteratorname(::StaticSymbol{$(QuoteNode(name))}) = $(string(name))
+        SecondOrderOptimization.construct(::StaticSymbol{$(QuoteNode(name))}, ls, ccs::StaticBool) =
+            CHCounting(SecondOrderOptimization.construct(static($(QuoteNode(it))), ls, ccs))
+    end
+end
+struct CHCounting{I}
+    it::I
+end
+SecondOrderOptimization.reset!!(c::CHCounting) = CHCounting(SecondOrderOptimization.reset!!(c.it))
+SecondOrderOptimization.restrictedstep(c::CHCounting) = SecondOrderOptimization.restrictedstep(c.it)
+SecondOrderOptimization.triallinearization(c::CHCounting) = SecondOrderOptimization.triallinearization(c.it)
+function SecondOrderOptimization.iterate!!(c::CHCounting, data, f, fdf!, options)
+    CH_UNFACTORED[] += !DampedLinearSolve.isset(data.linsystem.factor.valid)
+    it, data, cost = SecondOrderOptimization.iterate!!(c.it, data, f, fdf!, options)
+    return CHCounting(it), data, cost
+end
+function SecondOrderOptimization.linearize!!(c::CHCounting, data, fdf!)
+    it, data, cost = SecondOrderOptimization.linearize!!(c.it, data, fdf!)
+    return CHCounting(it), data, cost
+end
+@testset "constant Hessian: one factorization per run, :$it, callbackchangesstate = $ccs" for it in (:ch_newton, :ch_dogleg), ccs in (false, true)
+    opts = OptimizationOptions(iterator = it, callbackchangesstate = ccs)
+    ws = OptimizationWorkspace()
+    for p in (CHProblem(), CHProblem(1.7), CHProblem())
+        CH_UNFACTORED[] = 0
+        _, r = optimize(CH_X0, ch_objective(:value, p, true), opts; workspace = ws)
+        @test r.niterations > 3 && CH_UNFACTORED[] == 1
+    end
 end
