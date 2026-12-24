@@ -259,3 +259,12 @@ end
         @test r.niterations > 3 && CH_UNFACTORED[] == 1
     end
 end
+@testset "constant Hessian: one factorization per run, $storage, :$it, :$ls" for storage in (:dense, :sparse), it in (:ch_newton, :ch_dogleg), ls in (:auto, :ldl)
+    opts = OptimizationOptions(iterator = it, linsolver = ls)
+    ws = OptimizationWorkspace()
+    for p in (CHLarge(), CHLarge(12, 300.0), CHLarge())
+        CH_UNFACTORED[] = 0
+        r = optimize!(ch_x0(p), ch_large(p, storage, true), opts; workspace = ws)
+        @test r.niterations > 3 && CH_UNFACTORED[] == 1
+    end
+end

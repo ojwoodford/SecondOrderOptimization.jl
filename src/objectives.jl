@@ -56,9 +56,10 @@ gradient alone, passing `nothing` in place of `H`:
 - by value, for a [`ValueLinearization`](@ref), `fdf(x, nothing) -> (cost, g)`.
 
 The gradient is the one at `x`, computed in full: nothing is inferred from the Hessian. The Hessian may differ between
-runs, also on a reused workspace. With a static system the Cholesky factor of the undamped Hessian is kept too, so
-`:newton` and `:dogleg` factorize once per run, except with `linsolver = :qr`; a damped solve (Levenberg-Marquardt's, or a
-shifted retry) factorizes as usual. The declaration is a promise that is not checked: with a Hessian that does vary, the steps are those
+runs, also on a reused workspace. The factorization of the undamped Hessian is kept too, so `:newton` and `:dogleg`
+factorize once per run with `linsolver` `:auto`, `:cholesky` or `:ldl`; the other solvers keep nothing, and a damped solve
+(Levenberg-Marquardt's, or a shifted retry) factorizes as usual. A dense or sparse system holds the kept factor beside
+the storage of a damped solve. The declaration is a promise that is not checked: with a Hessian that does vary, the steps are those
 of the start's Hessian. The linear system must be static, dense or sparse; with another package's prototype (a
 `SchurBlockHessian`) the declaration is an `ArgumentError`.
 
