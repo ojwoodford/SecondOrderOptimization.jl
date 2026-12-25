@@ -91,7 +91,8 @@ end
     tl = d.tl
     @test c === tl_f([0.6, 0.7])
     @test data.gradients.count == ng && !SOO.isset(tl.ready)
-    @test constant ? (ls1 === ls && tl.trial === nothing) : (ls1 === newsystem && tl.trial === ls && (byvalue || ls1 !== ls))
+    # (the storage of a mutable system is exchanged; a value system's spare is only ever written, so the old value is dropped)
+    @test constant ? (ls1 === ls && tl.trial === nothing) : (ls1 === newsystem && tl.trial === (byvalue ? newsystem : ls) && (byvalue || ls1 !== ls))
     @test data.gradient == gtrial && tl.gradient === oldgradient
     # reset!! clears the flag and the stored cost
     tl, data, _ = II.trialcost!!(tl, data, tl_f, fdf!, true)
