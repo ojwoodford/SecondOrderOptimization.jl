@@ -82,13 +82,7 @@ reset!!(nd::NewtonData) = NewtonData(nd.cost, false, nd.relinearize)
 restrictedstep(nd::NewtonData) = isset(nd.restricted)
 
 @inline function iterate!!(nd::NewtonData, data, ls, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
-    # `newtonstep!!`, with the retries out of line: they are rare, and their two solves slow a small system's common path
-    # when inlined there (dogleg's is faster with them inlined)
-    data, ok = solvestep!!(data, ls, options)
-    restricted = !ok
-    if !ok
-        data, ok, _ = @noinline shiftednewtonstep!!(data, ls, options, 30)
-    end
+    data, ok, restricted = newtonstep!!(data, ls, options, 30)
     ok || return NewtonData(nd.cost, restricted, nd.relinearize), data, ls, LINSOLVER_FAILED
     data = settrial!!(data)
     if dynamic(nd.relinearize)

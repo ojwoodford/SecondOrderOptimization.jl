@@ -251,7 +251,7 @@ end
     converged = 0
     converged |= isinf(cost)                                         << 0
     converged |= isnan(cost)                                         << 1
-    maxgrad = maximum(abs, data.gradient)::Float64
+    maxgrad = maximum(abs, getgradient(data))::Float64
     converged |= isinf(maxgrad)                                      << 11
     converged |= isnan(maxgrad)                                      << 12
     converged |= (converged != 0)                                    << 10
@@ -313,7 +313,7 @@ end
 
         data = swapvars(data, Val(:variables), Val(:varnext))
 
-        maxstep = maximum(abs, data.step)::Float64
+        maxstep = maximum(abs, getstep(data))::Float64
         converged |= isinf(cost)                                         << 0
         converged |= isnan(cost)                                         << 1
         converged |= (unrestricted && dcost < abs(data.bestcost) * options.reldcost) << 2
@@ -342,7 +342,7 @@ end
         end
 
         iteratedata, data, ls, _ = @inline linearize!!(iteratedata, data, ls, fdf!)
-        maxgrad = maximum(abs, data.gradient)::Float64
+        maxgrad = maximum(abs, getgradient(data))::Float64
         converged |= isinf(maxgrad)                                      << 11
         converged |= isnan(maxgrad)                                      << 12
         converged |= (maxgrad < options.gtol)                            << 13
