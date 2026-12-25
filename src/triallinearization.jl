@@ -52,9 +52,12 @@ end
     ls, trial = acceptedsystem(tl.trial, ls)
     return TrialLinearization(data.gradient, trial, tl.cost, WordFlag(false)), withfield(data, Val(:gradient), tl.gradient), ls, tl.cost
 end
-# The system the loop moves to when the trial point is accepted, and the new spare: exchanged, or as they are when there is
-# no spare
-@inline acceptedsystem(trial, ls) = (trial, ls)
+# The system the loop moves to when the trial point is accepted, and the new spare: exchanged, for storage to be reused; the
+# same value for a value system, whose spare is only written, so that the old value is not copied; or as they are when there
+# is no spare
+@inline acceptedsystem(trial, ls) = acceptedsystem(fillsbyvalue(ls), trial, ls)
+@inline acceptedsystem(::False, trial, ls) = (trial, ls)
+@inline acceptedsystem(::True, trial, ls) = (trial, trial)
 @inline acceptedsystem(::Nothing, ls) = (ls, nothing)
 
 # The spare system, for whatever prepares a run's systems (`initlinearization!`), or nothing
