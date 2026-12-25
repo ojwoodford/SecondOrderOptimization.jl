@@ -74,8 +74,12 @@ end
         before = p.calls[2]
         reused = ch_run(CH_X0, o, opts_; workspace = ws)
         @test p.calls[2] == before + 1
-        same = isequal(reused, ch_run(CH_X0, ch_objective(form, CHProblem(p.J, [0, 0, 0]), false), opts_))
+        fresh(constant) = ch_run(CH_X0, ch_objective(form, CHProblem(p.J, [0, 0, 0]), constant), opts_)
+        same = isequal(reused, fresh(true))
         @test same
+        # Undeclared to rounding only: a solve with the kept factor may be compiled to round differently
+        _, x, r = fresh(false)
+        @test reused[2] ≈ x && reused[3][3:end] == r[3:end]
     end
     ch_noallocs(CH_X0, o1, opts, ws)
     @test ch_noallocs(CH_X0, o1, opts, ws) == 0
