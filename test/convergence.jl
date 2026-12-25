@@ -349,7 +349,7 @@ end
     function flagtrace()
         rec = NamedTuple{(:restricted, :accepted, :fullnewton), Tuple{Bool, Bool, Bool}}[]
         cb = (cost, x, data, id) -> begin
-            full = id isa SecondOrderOptimization.DoglegData && SecondOrderOptimization.getx(data.linsystem) == id.newton
+            full = id isa SecondOrderOptimization.DoglegData && data.step == id.newton
             push!(rec, (restricted = SecondOrderOptimization.restrictedstep(id), accepted = cost <= data.bestcost, fullnewton = full))
             return cost, 0
         end

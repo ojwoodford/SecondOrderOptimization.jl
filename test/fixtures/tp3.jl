@@ -1,5 +1,6 @@
 using SecondOrderOptimization, BlockLinearSystems, SparseArrays, LinearAlgebra, Static, Random
-using SecondOrderOptimization: dampen!, zero!, getA, getb, solve!   # internal names
+include(joinpath(@__DIR__, "load.jl")); loadfixtures("problem.jl")
+using SecondOrderOptimization: zero!, getA, solve!   # internal names
 
 # TP3: QR elimination on the Jacobian path (a SchurBlockJacobian prototype), against the Hessian path's Schur
 # system and a dense least-squares solve of the same problem
@@ -139,9 +140,9 @@ tp3_dense_objective(p) = JacobianObjective(TP3Cost(p), TP3Dense(p), p.lay.m)
 
 # A system linearized at x
 function tp3_system(p, ::Type{RT}, s, x) where RT
-    ls = SecondOrderOptimization.makejacobiansystem(SchurBlockJacobian{Float64, RT}(p.jst), p.lay.n, s)
+    ls = Problem(SecondOrderOptimization.makejacobiansystem(SchurBlockJacobian{Float64, RT}(p.jst), p.lay.n, s))
     zero!(ls)
-    SecondOrderOptimization.JacobianLinearize(TP3Tables(p))(getb(ls), getA(ls), x)
+    SecondOrderOptimization.JacobianLinearize(TP3Tables(p))(ls.b, getA(ls), x)
     return ls
 end
 
@@ -151,8 +152,7 @@ function tp3_schur(p, x)
     tp3_dense!(p, rd, Jd, x)
     H = SchurBlockHessian{Float64, Matrix{Float64}}(SchurStructure(p.jst))
     SecondOrderOptimization.conformance_fill!(H, Jd' * Jd)
-    ls = SecondOrderOptimization.makehessiansystem(H, static(:cholesky))
-    getb(ls) .= Jd' * rd
+    ls = Problem(SecondOrderOptimization.makehessiansystem(H, static(:cholesky)), Jd' * rd)
     return ls, Jd, rd
 end
 
@@ -166,11 +166,11 @@ const TP3_110_RUN_BYTES_PER_THREAD = 64 * 1024
 tp3_threaded_run_ok(bytes) = bytes == 0 ||
     (VERSION < v"1.11" && Threads.nthreads() > 1 && bytes <= TP3_110_RUN_BYTES_PER_THREAD * Threads.nthreads())
 
-tp3_solve!(ls, s, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(s)))
+tp3_solve!(ls, s, lambda, scaling) = (damp!(ls, lambda, scaling); solve!(ls, static(s)))
 tp3_run(x, obj, opts, ws) = (x .= 0.1; @allocated optimize!(x, obj, opts; workspace = ws))
 # Allocations of one warm :qr solve, behind a function barrier (as TP1's tp1_allocations)
 # (a literal static(:qr): `static(s)` of a Symbol variable is a dynamic call, which allocates once)
-tp6_solve!(ls, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(:qr)))
+tp6_solve!(ls, lambda, scaling) = (damp!(ls, lambda, scaling); solve!(ls, static(:qr)))
 tp6_allocations(ls, lambda, scaling) = (tp6_solve!(ls, lambda, scaling); Base.@allocations tp6_solve!(ls, lambda, scaling))
 # Bytes allocated by a warm run with a workspace, behind a function barrier (Julia 1.10 boxes variables
 # captured at testset top level)

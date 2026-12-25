@@ -1,3 +1,4 @@
+include(joinpath(@__DIR__, "load.jl")); loadfixtures("problem.jl")
 using Random, LinearAlgebra, SparseArrays, SecondOrderOptimization, BlockLinearSystems
 
 # The test problems are built through BlockLinearSystems' public API only: each is described (block sizes, row blocks,
@@ -120,9 +121,7 @@ sparse_schur_matrix(p::SchurTestProblem; nchunks=1) =
 # The system of p through DampedLinearSolve's contract, built for `linsolver`, with b = p.b
 function make_schur_ls(kind::Symbol, p::SchurTestProblem; linsolver=:auto, nchunks=1)
     H = kind === :dense ? dense_schur_matrix(p; nchunks) : sparse_schur_matrix(p; nchunks)
-    ls = SecondOrderOptimization.makehessiansystem(H, linsolver)
-    SecondOrderOptimization.getb(ls) .= p.b
-    return ls
+    return Problem(SecondOrderOptimization.makehessiansystem(H, linsolver), copy(p.b))
 end
 
 "Reference solution: dense Cholesky of the full system with `lambda * diag(damping)` added to the diagonal."

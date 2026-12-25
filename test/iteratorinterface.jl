@@ -1,5 +1,5 @@
 using SecondOrderOptimization, StaticArrays, SparseArrays, LinearAlgebra, Static, Test
-using DampedLinearSolve: getA, getb, getx, dampen!!, solve!!, Success, max_diag, getdiag!!, quadratic_model_change, quadform,
+using DampedLinearSolve: getA, solve!!, Success, max_diag, getdiag!!, quadratic_model_change, quadform, zerovector,
     isfinitesystem, systemeltype, dampingfloor, fillsbyvalue
 const SOO = SecondOrderOptimization
 const II = SecondOrderOptimization.IteratorInterface
@@ -45,24 +45,23 @@ const II_CASES = (
     ("sparse Jacobian", () -> [0.5, 0.5], JacobianObjective(ii_f, ii_resjac!, sparse(ones(3, 2)))),
 )
 
-# The loop's state on a system linearized at x0, and a second system linearized identically, to call the contract on.
-# The state is a value: each function returns the new one.
+# The loop's state and a system linearized at x0, to call the contract on, and a second pair linearized identically
+# (`ref`, with its gradient `g`). The state is a value: each function returns the new one.
 function ii_state(x0, obj)
-    ls = SOO.objective_linearsystem(x0, obj, :auto)
-    data = SOO.OptimizationInternal(ls, x0)
     fdf! = SOO.linearizer(obj)
-    data, cost = SOO.computelinearization!!(data, fdf!, data.variables)
-    data = SOO.withfield(data, Val(:bestcost), cost)
-    ref = SOO.objective_linearsystem(x0, obj, :auto)
-    refdata = SOO.OptimizationInternal(ref, x0)
-    refdata, _ = SOO.computelinearization!!(refdata, fdf!, refdata.variables)
-    return data, refdata.linsystem, fdf!
+    function linearized()
+        system = SOO.objective_linearsystem(x0, obj, :auto)
+        state = SOO.OptimizationInternal(system, x0, SOO.Stats(), SOO.True(), fdf!)
+        return SOO.linearizeat!!(state, system, fdf!, state.variables)
+    end
+    data, ls, cost = linearized()
+    refdata, ref, _ = linearized()
+    return SOO.withfield(data, Val(:bestcost), cost), ls, ref, refdata.gradient, fdf!
 end
 
 @testset "IteratorInterface: $name" for (name, mkx, obj) in II_CASES
     options = OptimizationOptions()
-    data, ref, fdf! = ii_state(mkx(), obj)
-    ls = data.linsystem
+    data, ls, ref, g, fdf! = ii_state(mkx(), obj)
     byvalue = fillsbyvalue(ls) === SOO.True()
     # A state held by value has no padding: its flags are full words (Julia 1.13 copies a Bool's padding through memory
     # each time the state is rebuilt)
@@ -77,52 +76,45 @@ end
     end
     v = [0.3, -0.7]
     @testset "the read-only functions" begin
-        @test II.getgradient(data) === getb(ls)
-        @test II.getstep(data) === getx(ls)
+        @test II.getgradient(data) === data.gradient && data.gradient == g
+        @test II.getstep(data) === data.step
         s = II.similarstep(ls)
-        # a work vector of the step's type: new storage for a mutable system, a value for a value system
-        @test typeof(s) === typeof(getx(ls)) && size(s) == size(getx(ls)) && (byvalue ? s == zero(getx(ls)) : s !== getx(ls))
-        @test II.maxdiagonal(data) === max_diag(ref)
+        # a work vector of the step's type, zero: new storage for a mutable system, a value for a value system
+        @test typeof(s) === typeof(data.step) && s == zero(data.step) && (byvalue || s !== data.step)
+        @test II.maxdiagonal(ls) === max_diag(ref)
         out = zeros(2)
-        d = II.getdiagonal!!(out, data)
+        d = II.getdiagonal!!(out, ls)
         @test byvalue || d === out
         @test d == getdiag!!(zeros(2), ref)
-        @test II.predictedchange(data, v) === quadratic_model_change(ref, v)
-        @test II.curvature(data, v) === quadform(getA(ref), v)
-        @test II.systemisfinite(data) === isfinitesystem(ref) === true
-        @test II.systemeltype(data) === systemeltype(ref) === Float64
-        @test II.dampingfloor(data) === dampingfloor(ref)
+        @test II.predictedchange(data, ls, v) === quadratic_model_change(ref, g, v)
+        @test II.curvature(ls, v) === quadform(getA(ref), v)
+        @test II.systemisfinite(ls) === isfinitesystem(ref) === true
+        @test II.systemeltype(ls) === systemeltype(ref) === Float64
+        @test II.dampingfloor(ls) === dampingfloor(ref)
         @test II.getbestcost(data) === data.bestcost === ii_f(mkx())
     end
     @testset "solvestep!! solves as damped, negates, and counts one solve per call" begin
-        for (args, damp!!) in (((), ls -> ls), ((0.5,), ls -> dampen!!(ls, 0.5)), ((0.5, [2.0, 3.0]), ls -> dampen!!(ls, 0.5, [2.0, 3.0])))
+        for args in ((), (0.5,), (0.5, [2.0, 3.0]), ())   # the damping is one solve's: the last solve is undamped again
             n = data.solves.count
-            data, ok = II.solvestep!!(data, options, args...)
+            data, ok = II.solvestep!!(data, ls, options, args...)
             @test ok === true
             @test data.solves.count == n + 1
-            ref = damp!!(ref)
-            ref, status = solve!!(ref, options.linsolver)
+            x, status = solve!!(zerovector(ref), ref, g, options.linsolver, args...)
             @test status == Success
-            @test II.getstep(data) == -getx(ref)
+            @test II.getstep(data) == -x
         end
-        # The damping stays set until it is changed; undamp!! clears it
-        data = II.undamp!!(data)
-        ref = dampen!!(ref, 0.0)
-        data, ok = II.solvestep!!(data, options)
-        ref, status = solve!!(ref, options.linsolver)
-        @test ok && status == Success
-        @test II.getstep(data) == -getx(ref)
-        @test II.predictedchange(data, II.getstep(data)) === quadratic_model_change(ref, getx(ref) .* -1)
+        x, _ = solve!!(zerovector(ref), ref, g, options.linsolver)
+        @test II.predictedchange(data, ls, II.getstep(data)) === quadratic_model_change(ref, g, x .* -1)
         # setstep!! writes the step, into its storage for a mutable system
-        x = II.getstep(data)
-        data = II.setstep!!(-, data, x)
-        @test II.getstep(data) == getx(ref) && (byvalue || II.getstep(data) === x)
+        step = II.getstep(data)
+        data = II.setstep!!(-, data, step)
+        @test II.getstep(data) == x && (byvalue || II.getstep(data) === step)
         data = II.setstep!!((a, b) -> a + 2b, data, II.getstep(data), v)
-        @test II.getstep(data) == getx(ref) .+ 2 .* v
+        @test II.getstep(data) == x .+ 2 .* v
     end
     @testset "settrial!!, trialcost!! and linearizetrial!!" begin
         x0 = mkx()
-        data, _ = II.solvestep!!(data, options)
+        data, _ = II.solvestep!!(data, ls, options)
         data = II.settrial!!(data)
         @test data isa SOO.OptimizationInternal
         @test data.varnext == update(x0, II.getstep(data))
@@ -132,15 +124,14 @@ end
         data, c = II.trialcost!!(data, ii_f)
         @test c === ii_f(update(x0, v))
         @test data.costs.count == nc + 1 && data.gradients.count == ng
-        data, c = II.linearizetrial!!(data, fdf!)
+        data, ls, c = II.linearizetrial!!(data, ls, fdf!)
         @test c === ii_f(update(x0, v))
         @test data.costs.count == nc + 1 && data.gradients.count == ng + 1
-        # The current system now holds the linearization at the trial point
+        # The state and the system now hold the linearization at the trial point
         at = SOO.objective_linearsystem(x0, obj, :auto)
-        atdata = SOO.OptimizationInternal(at, x0)
-        atdata, _ = SOO.computelinearization!!(atdata, fdf!, update(x0, v))
-        @test II.getgradient(data) == getb(atdata.linsystem)
-        @test II.maxdiagonal(data) === max_diag(atdata.linsystem)
+        atdata, at, _ = SOO.linearizeat!!(SOO.OptimizationInternal(at, x0, SOO.Stats(), SOO.True(), fdf!), at, fdf!, update(x0, v))
+        @test II.getgradient(data) == II.getgradient(atdata)
+        @test II.maxdiagonal(ls) === max_diag(at)
         @test data.variables == x0   # the current point is the loop's to move
     end
 end
@@ -149,17 +140,17 @@ end
     zf(x) = 0.0
     zfdf!(g, H, x) = (g .= 1.0; 0.0)   # H stays zero
     for (x0, H) in ((SVector(0.0, 0.0), nothing), ([0.0, 0.0], zeros(2, 2)))
-        data, ref, fdf! = ii_state(x0, HessianObjective(zf, zfdf!; H))
+        data, ls, = ii_state(x0, HessianObjective(zf, zfdf!; H))
         n = data.solves.count
-        data, ok = II.solvestep!!(data, OptimizationOptions(linsolver = :cholesky))
+        data, ok = II.solvestep!!(data, ls, OptimizationOptions(linsolver = :cholesky))
         @test ok === false
         @test data.solves.count == n + 1
     end
     # A non-finite matrix
     nf(x) = 0.0
     nfdf!(g, H, x) = (g .= 1.0; H[1, 1] = NaN; H[2, 2] = 1.0; 0.0)
-    data, = ii_state([0.0, 0.0], HessianObjective(nf, nfdf!; H = zeros(2, 2)))
-    @test II.systemisfinite(data) === false
+    _, ls, = ii_state([0.0, 0.0], HessianObjective(nf, nfdf!; H = zeros(2, 2)))
+    @test II.systemisfinite(ls) === false
     @test II.LINSOLVER_FAILED === SOO.LINSOLVER_FAILED && isnan(II.LINSOLVER_FAILED)
     @test II.NO_STEP === SOO.NO_STEP && isnan(II.NO_STEP) && II.NO_STEP !== II.LINSOLVER_FAILED && II.NO_STEP !== NaN
 end
@@ -192,11 +183,11 @@ const ITERATOR_INTERFACE_API = sort([
     :settrial!!,
     :similarstep,
     :solvestep!!,
+    :solvesundamped,
     :systemeltype,
     :systemisfinite,
     :trialcost!!,
     :triallinearization,
-    :undamp!!,
 ])
 @testset "IteratorInterface: the API" begin
     @test issorted(ITERATOR_INTERFACE_API)

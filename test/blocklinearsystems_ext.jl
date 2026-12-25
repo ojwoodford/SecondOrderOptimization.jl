@@ -1,7 +1,7 @@
 using Test, Random, LinearAlgebra, SparseArrays, StaticArrays, Static
 import DampedLinearSolve
 using SecondOrderOptimization, BlockLinearSystems, Polyester   # Polyester: BlockLinearSystems' threaded kernels
-using SecondOrderOptimization: check_linear_system, getA, getx   # DampedLinearSolve's names, through SecondOrderOptimization
+using SecondOrderOptimization: check_linear_system, getA   # DampedLinearSolve's names, through SecondOrderOptimization
 include("fixtures/load.jl"); loadfixtures("schur_problems.jl")
 
 # The Schur-complement systems of a SchurBlockHessian (BlockLinearSystems' implementation of DampedLinearSolve's
@@ -215,12 +215,12 @@ end
             add_schur_diag!(getA(ls), d)
             M = SecondOrderOptimization.conformance_matrix(getA(ls))
             @test !isfinite(M[k, k])
-            ref = DampedLinearSolve.DenseLinearSystem{Float64}(M, copy(p.b), zeros(n))
+            ref = DampedLinearSolve.DenseLinearSystem{Float64}(M)
             for ccs in (True(), False())
                 lmd = SecondOrderOptimization.construct(static(:levenbergmarquardt_dtd), ls, ccs)
                 lmd_ref = SecondOrderOptimization.construct(static(:levenbergmarquardt_dtd), ref, ccs)
-                lmd = SecondOrderOptimization.updatescaling!!(lmd, SecondOrderOptimization.OptimizationInternal(ls, zeros(n)))
-                lmd_ref = SecondOrderOptimization.updatescaling!!(lmd_ref, SecondOrderOptimization.OptimizationInternal(ref, zeros(n)))
+                lmd = SecondOrderOptimization.updatescaling!!(lmd, ls)
+                lmd_ref = SecondOrderOptimization.updatescaling!!(lmd_ref, ref)
                 @test all(isfinite, lmd.scaling)
                 @test lmd.scaling == lmd_ref.scaling
                 @test lmd.lambda == lmd_ref.lambda
@@ -246,7 +246,7 @@ as3_allocs(x, obj, o, w) = (x .= 0.1; @allocated optimize!(x, obj, o; workspace 
         for s in (:auto, :ldl)
             @testset "$name, $s" begin
                 ls = mk(s)
-                SecondOrderOptimization.dampen!(ls, 0.0)
+                damp!(ls, 0.0)
                 # Warm: a solve allocates nothing (the system is serial here: one chunk)
                 as3_solve_allocs(ls, static(s))
                 @test as3_solve_allocs(ls, static(s)) == 0

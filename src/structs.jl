@@ -251,9 +251,10 @@ statscollected(x::OptimizationResult) = !(x.timetotal == 0 && x.timeinit == 0 &&
     x.timesolver == 0 && x.initallocations == 0 && x.initallocated == 0 && x.optimizeallocations == 0 && x.optimizeallocated == 0)
 
 # The loop's state: an immutable value (improvements.md item 19, stage 3). A function that changes it returns a new one
-# (`withfield`), and every caller uses what is returned. The linear system is a value (the static system) or a reference
-# (a mutable system, changed in place); so are the variables.
-struct OptimizationInternal{LSType, VarType, C <: StaticBool, S}
+# (`withfield`), and every caller uses what is returned. The gradient and the step are values (with a static system) or
+# references (arrays, changed in place); so are the variables. The linear system is not in the state: it is large, and a
+# state that held a static one would copy it at each change. The loop hands it to the iterator beside the state.
+struct OptimizationInternal{G, VarType, C <: StaticBool, S}
     # Costs
     startcost::Float64
     bestcost::Float64
@@ -266,7 +267,8 @@ struct OptimizationInternal{LSType, VarType, C <: StaticBool, S}
     gradients::TimeCounter
     solves::TimeCounter
     iternum::Int
-    linsystem::LSType
+    gradient::G
+    step::G
     variables::VarType
     varnext::VarType
     varbest::VarType
@@ -277,10 +279,11 @@ struct OptimizationInternal{LSType, VarType, C <: StaticBool, S}
 end
 # `collectstats` from the options: whether the run is timed and its allocations counted; `lin`, the linearization the
 # run calls, decides the adapter's storage
-function OptimizationInternal(linsystem::LSType, x0::VarType, startstats=Stats(), ::C=True(), lin=nothing) where {LSType, VarType, C <: StaticBool}
-    scratch = adapterscratch(fillsbyvalue(linsystem), lin, linsystem)
-    return OptimizationInternal{LSType, VarType, C, typeof(scratch)}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(),
-                                                                       TimeCounter(), 0, linsystem, x0, copyvars(x0), x0, false, scratch)
+function OptimizationInternal(ls, x0::VarType, startstats=Stats(), ::C=True(), lin=nothing) where {VarType, C <: StaticBool}
+    gradient, step = zerovector(ls), zerovector(ls)
+    scratch = adapterscratch(fillsbyvalue(ls), lin, ls)
+    return OptimizationInternal{typeof(gradient), VarType, C, typeof(scratch)}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(),
+                                                                              TimeCounter(), 0, gradient, step, x0, copyvars(x0), x0, false, scratch)
 end
 
 # `x` with its field `F` replaced by `v`: a new value of the same type (the loop's state, an iterator's data)
@@ -290,7 +293,7 @@ end
 end
 
 # Whether the run collects statistics (the options' `collectstats`)
-collectsstats(::OptimizationInternal{L, V, C}) where {L, V, C} = C()
+collectsstats(::OptimizationInternal{G, V, C}) where {G, V, C} = C()
 # The snapshot of the time and the allocation counters at a point of the run, or, without statistics, the start's (so
 # that every difference is zero)
 snapshot(data::OptimizationInternal) = dynamic(collectsstats(data)) ? Stats() : data.start
@@ -300,7 +303,7 @@ startsnapshot(::False) = Stats(0, 0, Base.time_ns())
 
 # The state at the start of a run on `x0`, from a state built for the same structure: the counters cleared, and the
 # variable buffers chosen so that none of them is `x0`
-function reset!!(data::OptimizationInternal{L, V, C, S}, x0, startstats) where {L, V, C, S}
+function reset!!(data::OptimizationInternal{G, V, C, S}, x0, startstats) where {G, V, C, S}
     variables, varnext, varbest = data.variables, data.varnext, data.varbest
     if x0 === varnext
         variables, varnext = varnext, variables
@@ -311,6 +314,6 @@ function reset!!(data::OptimizationInternal{L, V, C, S}, x0, startstats) where {
     end
     varnext = syncvars!(varnext, x0)
     varbest = isset(data.varbestvalid) ? syncvars!(varbest, x0) : x0
-    return OptimizationInternal{L, V, C, S}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(), TimeCounter(), 0,
-                                            data.linsystem, variables, varnext, varbest, data.varbestvalid, data.scratch)
+    return OptimizationInternal{G, V, C, S}(0.0, 0.0, startstats, Stats(0), Stats(0), TimeCounter(), TimeCounter(), TimeCounter(), 0,
+                                            data.gradient, data.step, variables, varnext, varbest, data.varbestvalid, data.scratch)
 end

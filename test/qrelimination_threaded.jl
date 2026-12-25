@@ -1,7 +1,7 @@
 using SecondOrderOptimization, BlockLinearSystems, Krylov, SparseArrays, LinearAlgebra, Static, Random, Test
 using Polyester   # BlockLinearSystems' kernels thread only with Polyester loaded (a dependency from BlockLinearSystems 0.3.10)
-using SecondOrderOptimization: dampen!, zero!, Success, NotPositiveDefinite, check_linear_system   # internal names
-using SecondOrderOptimization: getA, getb, getx, solve!
+using SecondOrderOptimization: zero!, Success, NotPositiveDefinite, check_linear_system   # internal names
+using SecondOrderOptimization: getA, solve!
 include("fixtures/load.jl"); loadfixtures("tp3.jl")
 const SOO = SecondOrderOptimization
 
@@ -22,7 +22,7 @@ const SOO = SecondOrderOptimization
             for RT in keys(TP3_SOLVERS), s in TP3_SOLVERS[RT]
                 ls = tp3_system(p, RT, s, x)
                 @test tp3_solve!(ls, s, 0.3, nothing) == Success == tp3_solve!(lsS, :cholesky, 0.3, nothing)
-                @test getx(ls) ≈ getx(lsS) rtol = s === :lsmr ? 1e-6 : 1e-10
+                @test ls.x ≈ lsS.x rtol = s === :lsmr ? 1e-6 : 1e-10
                 RT <: SparseMatrixCSC && s in (:auto, :qr, :cholesky) && continue   # CHOLMOD's or SPQR's working memory
                 for it in (:levenbergmarquardt, :levenbergmarquardt_dtd, :dogleg, :newton)
                     @test tp3_threaded_run_ok(tp3_warm_bytes(p, RT, OptimizationOptions(; iterator = it, linsolver = s)))

@@ -1,20 +1,8 @@
 using SecondOrderOptimization, SparseArrays, LinearAlgebra, Static, Random, Test
-import DampedLinearSolve
 using Krylov
-using SecondOrderOptimization: dampen!, zero!, Success, NotPositiveDefinite, check_linear_system   # internal names
-using SecondOrderOptimization: getA, getb, getx, solve!
 const SOO = SecondOrderOptimization
 
 # TP2: LSMR on the Jacobian of the dense and sparse Jacobian systems (KrylovExt), against their QR solve
-
-function tp2_set!(ls, r)
-    zero!(ls)
-    getA(ls).r .= r
-    DampedLinearSolve.jtr!(getb(ls), getA(ls).J, getA(ls).r)
-    return ls
-end
-tp2_solve!(ls, s, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(s)))
-tp2_bytes(ls, lambda) = (tp2_solve!(ls, :lsmr, lambda, nothing); @allocated tp2_solve!(ls, :lsmr, lambda, nothing))
 
 # The exponential fit, without allocating; a sparse J written through `nonzeros` (both columns
 # stored)

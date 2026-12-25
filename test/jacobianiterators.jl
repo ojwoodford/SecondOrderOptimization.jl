@@ -1,14 +1,13 @@
 using SecondOrderOptimization, StaticArrays, SparseArrays, LinearAlgebra, Static, Random, Test
 import DampedLinearSolve
-using SecondOrderOptimization: AbstractLinearSystem, dampen!, zero!, copy_structure, sharex, quadratic_model_change, Success, NotPositiveDefinite, check_linear_system   # internal names
-include("fixtures/load.jl"); loadfixtures("gradientdescent.jl", "termbits.jl", "w_problems.jl")
+using SecondOrderOptimization: AbstractLinearSystem, zero!, copy_structure, quadratic_model_change, Success, NotPositiveDefinite, check_linear_system   # internal names
+include("fixtures/load.jl"); loadfixtures("gradientdescent.jl", "problem.jl", "termbits.jl", "w_problems.jl")
 const SOO = SecondOrderOptimization
-using SecondOrderOptimization: getA, getb, getx, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
+using SecondOrderOptimization: getA, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
 
-# The iterators' data and the loop's state on a bare linear system, for testing the iterators' internal helpers
+# The iterators' data on a bare linear system, for testing the iterators' internal helpers
 levenberg(ls) = SOO.construct(static(:levenbergmarquardt), ls, True())
 marquardt(ls, ccs = True()) = SOO.construct(static(:levenbergmarquardt_dtd), ls, ccs)
-lsdata(ls) = SOO.OptimizationInternal(ls, zeros(length(getx(ls))))
 
 # W: the iterators other than :levenbergmarquardt on a JacobianObjective (the dense Jacobian system),
 # against the normal equations built from the same J
@@ -115,26 +114,26 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
 
     @testset "Marquardt scaling: the rule, from the cached column norms" begin
         J = [1.0 0.0 3.0; 2.0 1e-5 0.0; 0.0 0.0 4.0]
-        ls = DampedLinearSolve.DenseJacobianLinearSystem(3, 3)
-        SOO.JacobianLinearize((r, Jw, x) -> (r .= 1.0; Jw .= J; 0.0))(getb(ls), getA(ls), nothing)
+        ls = Problem(DampedLinearSolve.DenseJacobianLinearSystem(3, 3))
+        SOO.JacobianLinearize((r, Jw, x) -> (r .= 1.0; Jw .= J; 0.0))(ls.b, getA(ls), nothing)
         ws = getA(ls).ws
         @test ws.normsstale && ws.nnorms == 0
         # the generic rule on diag(JᵀJ): a running maximum, floored at 1e-8 of the largest
         lmd = marquardt(ls)
-        lmd = SOO.updatescaling!!(lmd, lsdata(ls))
+        lmd = SOO.updatescaling!!(lmd, ls)
         @test lmd.lambda == 1e-6
         @test lmd.scaling == [5.0, max(1e-10, 25.0 * 1e-8), 25.0]
         @test SOO.max_diag(ls) == 25.0
         # the column norms were computed once for this linearization, and shared by max_diag
         @test ws.nnorms == 1 && !ws.normsstale
         # against the generic method on the normal equations
-        lsH = DampedLinearSolve.DenseLinearSystem{Float64}(J' * J, J' * ones(3), zeros(3))
+        lsH = Problem(DampedLinearSolve.DenseLinearSystem{Float64}(J' * J))
         lmdH = marquardt(lsH)
-        lmdH = SOO.updatescaling!!(lmdH, lsdata(lsH))
+        lmdH = SOO.updatescaling!!(lmdH, lsH)
         @test lmdH.scaling == lmd.scaling
         # a new linearization recomputes them, and the scaling keeps its running maximum
-        SOO.JacobianLinearize((r, Jw, x) -> (r .= 1.0; Jw .= 0.5 .* J; Jw[2, 2] = 1.0; 0.0))(getb(ls), getA(ls), nothing)
-        lmd = SOO.updatescaling!!(lmd, lsdata(ls))
+        SOO.JacobianLinearize((r, Jw, x) -> (r .= 1.0; Jw .= 0.5 .* J; Jw[2, 2] = 1.0; 0.0))(ls.b, getA(ls), nothing)
+        lmd = SOO.updatescaling!!(lmd, ls)
         @test ws.nnorms == 2
         @test lmd.scaling == [5.0, 1.0, 25.0]
         @test lmd.lambda == 1e-6
@@ -143,7 +142,7 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
         @test ws.normsstale
         getA(ls).J .= J; getA(ls).J[1, 1] = NaN; SOO.markstale!(getA(ls))
         lmd = marquardt(ls, False())
-        lmd = SOO.updatescaling!!(lmd, lsdata(ls))
+        lmd = SOO.updatescaling!!(lmd, ls)
         @test lmd.scaling == [1.0, 25.0 * 1e-8, 25.0]
         @test isnan(SOO.max_diag(ls))
     end
@@ -156,7 +155,7 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
         resjac!(r, J, x) = (push!(pts, collect(x)); r .= resid(x); J .= jac(x); 0.5 * sum(abs2, r))
         fdf!(g, H, x) = (push!(pts, collect(x)); r = resid(x); J = jac(x); g .= J' * r; H .= J' * J; 0.5 * sum(abs2, r))
         for (obj, ls) in ((JacobianObjective(f, resjac!, 2), :auto), (HessianObjective(f, fdf!; H=zeros(2, 2)), :cholesky)), ccs in (false, true)
-            rec, cb = w_doglegtrace(pts)
+            rec, cb = w_doglegtrace(pts, jac)
             empty!(pts)
             optimize!([-1.2, 1.0], obj, w_opts(:dogleg, :linsolver => ls, :callbackchangesstate => ccs); callback=cb)
             kinds = [r.kind for r in rec]
@@ -186,11 +185,11 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
         rng = Xoshiro(5)
         a, c = randn(rng, 15), randn(rng, 15); y = randn(rng, 15)
         objJ, _ = w_objectives(x -> @.(a * (x[1] + x[2]) + c * x[3] - y), x -> hcat(a, a, c), 15, 3)
-        ls = SOO.objective_linearsystem(zeros(3), objJ, :auto)
-        zero!(ls); SOO.linearizer(objJ)(getb(ls), getA(ls), zeros(3)); dampen!(ls, 0.0)
+        ls = Problem(SOO.objective_linearsystem(zeros(3), objJ, :auto))
+        zero!(ls); SOO.linearizer(objJ)(ls.b, getA(ls), zeros(3)); damp!(ls, 0.0)
         @test solve!(ls, :auto) == NotPositiveDefinite
         for ccs in (false, true)
-            rec, cb = w_doglegtrace(Vector{Float64}[])
+            rec, cb = w_doglegtrace(Vector{Float64}[], x -> hcat(a, a, c))
             x, res = optimize(zeros(3), objJ, w_opts(:dogleg, :callbackchangesstate => ccs); callback=cb)
             @test rec[1].kind == :gaussnewton
             # the shifted step is not along the gradient (the Cauchy direction)
@@ -200,26 +199,26 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
     end
 
     @testset "The Jacobian system tolerates x being overwritten between solves" begin
-        # dogleg writes its own step into getx(ls) between solves, and its trial system shares x
+        # dogleg writes its own step into x between solves
         rng = Xoshiro(23)
         J = randn(rng, 9, 4); r = randn(rng, 9)
-        ls = DampedLinearSolve.DenseJacobianLinearSystem(copy(J))
-        getA(ls).r .= r; mul!(getb(ls), J', r); SOO.markstale!(getA(ls))
+        ls = Problem(DampedLinearSolve.DenseJacobianLinearSystem(copy(J)))
+        getA(ls).r .= r; mul!(ls.b, J', r); SOO.markstale!(getA(ls))
         for λ in (0.0, 0.3)
-            dampen!(ls, λ)
+            damp!(ls, λ)
             @test solve!(ls, :auto) == Success
-            x1 = copy(getx(ls))
-            getx(ls) .= NaN
-            @test solve!(ls, :auto) == Success && getx(ls) == x1
-            getx(ls) .= 1e300
-            @test solve!(ls, :auto) == Success && getx(ls) == x1
+            x1 = copy(ls.x)
+            ls.x .= NaN
+            @test solve!(ls, :auto) == Success && ls.x == x1
+            ls.x .= 1e300
+            @test solve!(ls, :auto) == Success && ls.x == x1
         end
-        trial = sharex(copy_structure(ls), ls)
-        @test getx(trial) === getx(ls)
-        getA(trial).J .= 2 .* J; getA(trial).r .= r; mul!(getb(trial), 2 .* J', r); SOO.markstale!(getA(trial))
-        dampen!(trial, 0.0); solve!(trial, :auto)
-        dampen!(ls, 0.0)
-        @test solve!(ls, :auto) == Success && getx(ls) ≈ (J' * J) \ (J' * r)
+        # a solve of the trial system, which has its own J and workspace, leaves this one as it was
+        trial = copy_structure(ls)
+        getA(trial).J .= 2 .* J; getA(trial).r .= r; mul!(trial.b, 2 .* J', r); SOO.markstale!(getA(trial))
+        damp!(trial, 0.0); solve!(trial, :auto)
+        damp!(ls, 0.0)
+        @test solve!(ls, :auto) == Success && ls.x ≈ (J' * J) \ (J' * r)
     end
 
     @testset "Newton (Gauss-Newton): a linear problem in one iteration" begin
@@ -235,30 +234,30 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
         end
     end
 
-    @testset "Newton's diagonal shift on the Jacobian system, and dampen!(ls, 0.0) restoring it" begin
+    @testset "Newton's diagonal shift on the Jacobian system, which leaves the system as it was" begin
         rng = Xoshiro(29)
         # full rank: undamped, shifted, then undamped again gives the identical x
         J = randn(rng, 10, 4); r = randn(rng, 10)
-        ls = DampedLinearSolve.DenseJacobianLinearSystem(copy(J))
-        getA(ls).r .= r; mul!(getb(ls), J', r); SOO.markstale!(getA(ls))
-        dampen!(ls, 0.0)
+        ls = Problem(DampedLinearSolve.DenseJacobianLinearSystem(copy(J)))
+        getA(ls).r .= r; mul!(ls.b, J', r); SOO.markstale!(getA(ls))
+        damp!(ls, 0.0)
         @test solve!(ls, :auto) == Success
-        x0 = copy(getx(ls))
-        mu = SOO.initial_shift(SOO.OptimizationInternal(ls, zeros(4)))
+        x0 = copy(ls.x)
+        mu = SOO.initial_shift(ls)
         @test mu ≈ max(maximum(sum(abs2, J; dims=1)) * 1e-4, 1e-6) rtol=1e-14
-        dampen!(ls, mu)
-        @test solve!(ls, :auto) == Success && getx(ls) ≈ (J' * J + mu * I) \ (J' * r)
-        dampen!(ls, 0.0)
-        @test solve!(ls, :auto) == Success && getx(ls) == x0
-        # rank deficient: the undamped solve fails, the shift succeeds, and dampen!(ls, 0.0) is
-        # undamped (failing) again
+        damp!(ls, mu)
+        @test solve!(ls, :auto) == Success && ls.x ≈ (J' * J + mu * I) \ (J' * r)
+        damp!(ls, 0.0)
+        @test solve!(ls, :auto) == Success && ls.x == x0
+        # rank deficient: the undamped solve fails, the shift succeeds, and the next
+        # undamped one fails again
         J[:, 4] = J[:, 2]
-        ls = DampedLinearSolve.DenseJacobianLinearSystem(copy(J))
-        getA(ls).r .= r; mul!(getb(ls), J', r); SOO.markstale!(getA(ls))
+        ls = Problem(DampedLinearSolve.DenseJacobianLinearSystem(copy(J)))
+        getA(ls).r .= r; mul!(ls.b, J', r); SOO.markstale!(getA(ls))
         @test solve!(ls, :auto) == NotPositiveDefinite
-        dampen!(ls, SOO.initial_shift(SOO.OptimizationInternal(ls, zeros(4))))
+        damp!(ls, SOO.initial_shift(ls))
         @test solve!(ls, :auto) == Success
-        dampen!(ls, 0.0)
+        damp!(ls, 0.0)
         @test solve!(ls, :auto) == NotPositiveDefinite
         @test getA(ls).J == J && getA(ls).r == r
     end
@@ -268,23 +267,23 @@ const W_ITERATORS = (:levenbergmarquardt_dtd, :dogleg, :newton)
         for (m, n) in ((20, 5), (6, 6), (3, 5))
             J = randn(rng, m, n) * Diagonal(exp10.(range(-2, 2; length=n)))
             r = randn(rng, m)
-            ls = DampedLinearSolve.DenseJacobianLinearSystem(copy(J))
-            getA(ls).r .= r; mul!(getb(ls), J', r); SOO.markstale!(getA(ls))
+            ls = Problem(DampedLinearSolve.DenseJacobianLinearSystem(copy(J)))
+            getA(ls).r .= r; mul!(ls.b, J', r); SOO.markstale!(getA(ls))
             Jb, rb = big.(J), big.(r)
             for λ in (1e-8, 1e-3, 1.0, 1e3), s in (vec(sum(abs2, J; dims=1)), exp10.(range(-6, 6; length=n)), fill(2.0, n))
-                dampen!(ls, λ, s)
+                damp!(ls, λ, s)
                 @test solve!(ls, :auto) == Success
                 xref = Float64.((Jb' * Jb + λ * Diagonal(big.(s))) \ (Jb' * rb))
-                @test getx(ls) ≈ xref rtol=1e-8
+                @test ls.x ≈ xref rtol=1e-8
                 # s is in the units of diag(JᵀJ), not squared
-                λ >= 1 && @test !isapprox(getx(ls), Float64.((Jb' * Jb + λ * Diagonal(big.(s) .^ 2)) \ (Jb' * rb)); rtol=1e-3)
+                λ >= 1 && @test !isapprox(ls.x, Float64.((Jb' * Jb + λ * Diagonal(big.(s) .^ 2)) \ (Jb' * rb)); rtol=1e-3)
             end
             @test getA(ls).J == J && getA(ls).r == r
         end
     end
 
     @testset "check_linear_system, with a non-uniform scaled damping" begin
-        # the checker's dampen!(ls, λ, s) case uses s = 1 + i/n
+        # the checker's scaled damping uses s = 1 + i/n
         for (m, n) in ((6, 6), (11, 6), (4, 6))
             @test check_linear_system(s -> DampedLinearSolve.DenseJacobianLinearSystem(m, n); n, linsolvers=(:auto, :qr)) === nothing
         end
@@ -388,16 +387,13 @@ struct LazyZeroJacobian <: AbstractLinearSystem
     inner::DampedLinearSolve.DenseJacobianLinearSystem
 end
 SOO.getA(w::LazyZeroJacobian) = getA(w.inner)
-SOO.getb(w::LazyZeroJacobian) = getb(w.inner)
-SOO.getx(w::LazyZeroJacobian) = getx(w.inner)
-SOO.solve!(w::LazyZeroJacobian, s::StaticSymbol) = solve!(w.inner, s)
-SOO.dampen!(w::LazyZeroJacobian, λ::Real) = (dampen!(w.inner, λ); w)
-SOO.dampen!(w::LazyZeroJacobian, λ::Real, s) = (dampen!(w.inner, λ, s); w)
+DampedLinearSolve.zerovector(w::LazyZeroJacobian) = DampedLinearSolve.zerovector(w.inner)
+SOO.solve!(x, w::LazyZeroJacobian, b, s::StaticSymbol, λ::Float64, scaling) = solve!(x, w.inner, b, s, λ, scaling)
+DampedLinearSolve.systemeltype(w::LazyZeroJacobian) = DampedLinearSolve.systemeltype(w.inner)
 SOO.copy_structure(w::LazyZeroJacobian) = LazyZeroJacobian(copy_structure(w.inner))
-SOO.sharex(w::LazyZeroJacobian, from) = LazyZeroJacobian(sharex(w.inner, from.inner))
-SOO.zero!(w::LazyZeroJacobian) = (fill!(getb(w.inner), 0.0); w)          # broken: the old QR is kept
+SOO.zero!(w::LazyZeroJacobian) = w          # broken: the old QR is kept
 SOO.max_diag(w::LazyZeroJacobian) = SOO.max_diag(w.inner)
-SOO.conformance_fillb!(w::LazyZeroJacobian, b::AbstractVector) = (SOO.conformance_fillb!(w.inner, b); w)
+SOO.conformance_fillb!(w::LazyZeroJacobian, b::AbstractVector) = SOO.conformance_fillb!(w.inner, b)
 
 # A banded least-squares problem: residual i couples x[i] and x[i+1], and a last residual couples
 # x[1] and x[n]. `banded!` writes only the entries of J that can be non-zero; `full!` writes all.
@@ -513,27 +509,27 @@ end
         rng = Xoshiro(31)
         J1, r1 = randn(rng, 8, 3), randn(rng, 8)
         J2, r2 = 3.0 .* randn(rng, 8, 3), randn(rng, 8)
-        ls = DampedLinearSolve.DenseJacobianLinearSystem(8, 3)
-        SOO.JacobianLinearize((r, J, x) -> (r .= r1; J .= J1; 0.0))(getb(ls), getA(ls), nothing)
-        dampen!(ls, 0.0); @test solve!(ls, :auto) == Success
-        @test getx(ls) ≈ J1 \ r1
-        lmd = marquardt(ls); lmd = SOO.updatescaling!!(lmd, lsdata(ls))
+        ls = Problem(DampedLinearSolve.DenseJacobianLinearSystem(8, 3))
+        SOO.JacobianLinearize((r, J, x) -> (r .= r1; J .= J1; 0.0))(ls.b, getA(ls), nothing)
+        damp!(ls, 0.0); @test solve!(ls, :auto) == Success
+        @test ls.x ≈ J1 \ r1
+        lmd = marquardt(ls); lmd = SOO.updatescaling!!(lmd, ls)
         @test SOO.max_diag(ls) ≈ maximum(sum(abs2, J1; dims=1))
         nf, nn = getA(ls).ws.nfactor, getA(ls).ws.nnorms
         # zero! keeps J and r, but whatever is written next is what the system solves with
         zero!(ls)
-        @test getA(ls).J == J1 && getA(ls).r == r1 && all(iszero, getb(ls))
-        getA(ls).J .= J2; getA(ls).r .= r2; mul!(getb(ls), J2', r2)   # written directly, without markstale!
+        @test getA(ls).J == J1 && getA(ls).r == r1 && all(iszero, ls.b)
+        getA(ls).J .= J2; getA(ls).r .= r2; mul!(ls.b, J2', r2)   # written directly, without markstale!
         @test SOO.max_diag(ls) ≈ maximum(sum(abs2, J2; dims=1))
-        lmd2 = marquardt(ls); lmd2 = SOO.updatescaling!!(lmd2, lsdata(ls))
+        lmd2 = marquardt(ls); lmd2 = SOO.updatescaling!!(lmd2, ls)
         @test lmd2.scaling ≈ max.(vec(sum(abs2, J2; dims=1)), 1e-8 * maximum(sum(abs2, J2; dims=1)))
         for λ in (0.0, 0.5)
-            dampen!(ls, λ)
+            damp!(ls, λ)
             @test solve!(ls, :auto) == Success
-            @test getx(ls) ≈ (J2' * J2 + λ * I) \ (J2' * r2)
+            @test ls.x ≈ (J2' * J2 + λ * I) \ (J2' * r2)
         end
-        dampen!(ls, 0.5, lmd2.scaling)
-        @test solve!(ls, :auto) == Success && getx(ls) ≈ (J2' * J2 + 0.5 * Diagonal(lmd2.scaling)) \ (J2' * r2)
+        damp!(ls, 0.5, lmd2.scaling)
+        @test solve!(ls, :auto) == Success && ls.x ≈ (J2' * J2 + 0.5 * Diagonal(lmd2.scaling)) \ (J2' * r2)
         @test getA(ls).ws.nfactor == nf + 1 && getA(ls).ws.nnorms == nn + 1
         # the checker catches a zero! that keeps the old factorization
         @test check_linear_system(s -> DampedLinearSolve.DenseJacobianLinearSystem(9, 4); n=4, linsolvers=(:auto,)) === nothing
@@ -546,16 +542,16 @@ end
         J, r = randn(rng, 7, 3), randn(rng, 7)
         Jnan = copy(J); Jnan[2, 2] = NaN; Jnan[5, 1] = NaN
         rnan = copy(r); rnan[4] = NaN
-        for ls in (DampedLinearSolve.DenseJacobianLinearSystem(7, 3), copy_structure(DampedLinearSolve.DenseJacobianLinearSystem(7, 3)))
-            lin(Jw, rw) = (zero!(ls); SOO.JacobianLinearize((r_, J_, x) -> (r_ .= rw; J_ .= Jw; 0.0))(getb(ls), getA(ls), nothing))
+        for ls in (Problem(DampedLinearSolve.DenseJacobianLinearSystem(7, 3)), Problem(copy_structure(DampedLinearSolve.DenseJacobianLinearSystem(7, 3))))
+            lin(Jw, rw) = (zero!(ls); SOO.JacobianLinearize((r_, J_, x) -> (r_ .= rw; J_ .= Jw; 0.0))(ls.b, getA(ls), nothing))
             lin(Jnan, rnan)
-            @test solve!(ls, :auto) != Success && isnan(SOO.max_diag(ls)) && !all(isfinite, getb(ls))
+            @test solve!(ls, :auto) != Success && isnan(SOO.max_diag(ls)) && !all(isfinite, ls.b)
             lin(J, r)
-            @test all(isfinite, getA(ls).J) && all(isfinite, getA(ls).r) && all(isfinite, getb(ls))
+            @test all(isfinite, getA(ls).J) && all(isfinite, getA(ls).r) && all(isfinite, ls.b)
             @test SOO.max_diag(ls) ≈ maximum(sum(abs2, J; dims=1))
-            dampen!(ls, 0.0)
-            @test solve!(ls, :auto) == Success && getx(ls) ≈ J \ r
-            lmd = marquardt(ls); lmd = SOO.updatescaling!!(lmd, lsdata(ls))
+            damp!(ls, 0.0)
+            @test solve!(ls, :auto) == Success && ls.x ≈ J \ r
+            lmd = marquardt(ls); lmd = SOO.updatescaling!!(lmd, ls)
             @test all(isfinite, lmd.scaling)
         end
         # through optimize: the trial system linearized at a point where J and r are NaN (the
@@ -617,7 +613,7 @@ q_prototype(c12) = (P = zeros(3, 2); P[1, 2] = c12; P)
         # Jacobian storage, so P is not written at all from here on
         Pbefore = copy(P)
         ws = OptimizationWorkspace(x0, JacobianObjective(f, partial!, P), opts)
-        @test getA(ws.data.data.linsystem).J !== P
+        @test getA(ws.data.ls).J !== P
         for _ in 1:2
             c, _, xs, cb = w_trace()
             optimize(x0, JacobianObjective(f, partial!, P), opts; workspace=ws, callback=cb)
@@ -674,9 +670,9 @@ end
     itd = SOO.construct(static(it), ls, static(ccs))
     t = SOO.trialsystem(itd)
     if !ccs && it in (:levenbergmarquardt, :levenbergmarquardt_dtd, :dogleg)
-        # the system copy_structure produced: of the same type, its own J, sharing x
+        # the system copy_structure produced: of the same type, its own J
         @test t isa DampedLinearSolve.DenseJacobianLinearSystem && t !== ls
-        @test getA(t).J !== getA(ls).J && getx(t) === getx(ls)
+        @test getA(t).J !== getA(ls).J
         @test t === itd.tl.trial
     else
         @test t === nothing
@@ -692,24 +688,24 @@ end
         @test SOO.dampingfloor(DampedLinearSolve.DenseLinearSystem(3)) == eps()
         @test SOO.dampingfloor(SOO.makehessiansystem(static(2), :auto)) == eps()
         @test SOO.dampingfloor(SOO.makehessiansystem(sparse(1.0I, 3, 3), :auto)) == eps()
-        ls_jac = DampedLinearSolve.DenseJacobianLinearSystem(5, 3)
+        ls_jac = Problem(DampedLinearSolve.DenseJacobianLinearSystem(5, 3))
         @test SOO.dampingfloor(ls_jac) == eps()^2
         # Levenberg: relative to the largest diagonal entry, never above the damping floor eps(T)^(3/4) (1e-12 until
         # SP-S2, single-precision.md decision 8)
         lev = levenberg(DampedLinearSolve.DenseLinearSystem(2))
         for (md, expected) in ((60.0, eps() * 60.0), (1e10, eps()^(3 / 4)), (0.0, eps()^(3 / 4)), (NaN, eps()^(3 / 4)))
-            ls = DampedLinearSolve.DenseLinearSystem{Float64}(Matrix(Diagonal([md, md / 2])), zeros(2), zeros(2))
-            @test SOO.lambdafloor(lev, lsdata(ls)) === expected
+            ls = Problem(DampedLinearSolve.DenseLinearSystem{Float64}(Matrix(Diagonal([md, md / 2]))))
+            @test SOO.lambdafloor(lev, ls) === expected
         end
         getA(ls_jac).J .= [1e3 0 0; 0 1 0; 0 0 1; 0 0 0; 0 0 0]; SOO.markstale!(getA(ls_jac))
-        @test SOO.lambdafloor(lev, lsdata(ls_jac)) == eps()^2 * 1e6
+        @test SOO.lambdafloor(lev, ls_jac) == eps()^2 * 1e6
         # Marquardt: the floor itself, since λ multiplies the scaled diagonal
-        @test SOO.lambdafloor(marquardt(DampedLinearSolve.DenseLinearSystem(2)), lsdata(DampedLinearSolve.DenseLinearSystem(2))) == eps()
-        @test SOO.lambdafloor(marquardt(ls_jac), lsdata(ls_jac)) == eps()^2
+        @test SOO.lambdafloor(marquardt(DampedLinearSolve.DenseLinearSystem(2)), DampedLinearSolve.DenseLinearSystem(2)) == eps()
+        @test SOO.lambdafloor(marquardt(ls_jac), ls_jac) == eps()^2
         # the initial damping is unchanged where the old floor did not bind
-        ls4 = DampedLinearSolve.DenseLinearSystem{Float64}(Matrix(Diagonal([4.0, 1.0])), zeros(2), zeros(2))
+        ls4 = Problem(DampedLinearSolve.DenseLinearSystem{Float64}(Matrix(Diagonal([4.0, 1.0]))))
         lmd = levenberg(ls4)
-        lmd = SOO.updatescaling!!(lmd, lsdata(ls4))
+        lmd = SOO.updatescaling!!(lmd, ls4)
         @test lmd.lambda == 4e-6
     end
 

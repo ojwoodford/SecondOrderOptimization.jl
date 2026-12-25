@@ -11,9 +11,6 @@ module SecondOrderOptimization
 using FastNorm
 using LinearAlgebra, SparseArrays, StaticArrays, Static
 using DampedLinearSolve
-# Two functions of the linear-system contract (DampedLinearSolve's exports) gain a method for the loop's state, for the
-# iterator interface
-import DampedLinearSolve: systemeltype, dampingfloor
 using Printf: @printf, @sprintf
 using OptimizationVariableInterface
 import OptimizationVariableInterface: nvars, update, update!, copyvars, syncvars!, ismutablevar
@@ -44,6 +41,7 @@ include("staticrule.jl")
 # Core options, results, and internal data structures
 include("structs.jl")
 include("objectives.jl")
+include("linearizations.jl")
 include("OptimizationWorkspace.jl")
 
 # Callbacks
@@ -67,17 +65,17 @@ include("docstrings.jl")
     SecondOrderOptimization.IteratorInterface
 
 The interface for writing an iterator: the methods an iterator defines (`iteratorname`, `construct`, `reset!!`,
-`iterate!!`, and optionally `restrictedstep`, `triallinearization` and `linearize!!`), and the functions it calls on the loop's state
-`data`; and `check_iterator`, which checks an iterator against the contract. See the manual's page on the iterator
+`iterate!!`, and optionally `restrictedstep`, `solvesundamped`, `triallinearization` and `linearize!!`), and the functions it calls on the loop's state
+`data` and the linear system `ls`; and `check_iterator`, which checks an iterator against the contract. See the manual's page on the iterator
 interface.
 """
 module IteratorInterface
-import ..SecondOrderOptimization: iteratorname, construct, reset!!, iterate!!, restrictedstep, triallinearization, linearize!!,
-    solvestep!!, undamp!!, systemisfinite, systemeltype, dampingfloor, getgradient, getstep, setstep!!, similarstep,
+import ..SecondOrderOptimization: iteratorname, construct, reset!!, iterate!!, restrictedstep, solvesundamped, triallinearization, linearize!!,
+    solvestep!!, systemisfinite, systemeltype, dampingfloor, getgradient, getstep, setstep!!, similarstep,
     predictedchange, curvature, maxdiagonal, getdiagonal!!, getbestcost, settrial!!, trialcost!!, linearizetrial!!,
     TrialLinearization, discardtrial!!, LINSOLVER_FAILED, NO_STEP, check_iterator
-export iteratorname, construct, reset!!, iterate!!, restrictedstep, triallinearization, linearize!!
-export solvestep!!, undamp!!, systemisfinite, systemeltype, dampingfloor, getgradient, getstep, setstep!!, similarstep
+export iteratorname, construct, reset!!, iterate!!, restrictedstep, solvesundamped, triallinearization, linearize!!
+export solvestep!!, systemisfinite, systemeltype, dampingfloor, getgradient, getstep, setstep!!, similarstep
 export predictedchange, curvature, maxdiagonal, getdiagonal!!, getbestcost, settrial!!, trialcost!!, linearizetrial!!
 export TrialLinearization, discardtrial!!, LINSOLVER_FAILED, NO_STEP
 export check_iterator

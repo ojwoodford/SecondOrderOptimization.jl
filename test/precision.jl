@@ -1,6 +1,6 @@
 !in(@__DIR__, LOAD_PATH) && push!(LOAD_PATH, @__DIR__)
 using Test, LinearAlgebra, SparseArrays, StaticArrays, SecondOrderOptimization, BlockLinearSystems
-using DampedLinearSolve: systemeltype, getA, getb, getx, getr, makehessiansystem
+using DampedLinearSolve: systemeltype, getA, getr, makehessiansystem
 include("fixtures/load.jl"); loadfixtures("schur_problems.jl", "tp3.jl")
 const SOO = SecondOrderOptimization
 
@@ -88,12 +88,12 @@ const PR_ITERATORS = (:newton, :levenbergmarquardt, :levenbergmarquardt_dtd, :do
         # The system is Float32; the gradient, the step and the damping are not
         ws = OptimizationWorkspace(copy(x0), obj32, opts)
         data, iteratedata = ws.data.data, ws.data.itdata
-        @test systemeltype(data.linsystem) === Float32
-        @test eltype(getb(data.linsystem)) === Float64 && eltype(getx(data.linsystem)) === Float64
+        @test systemeltype(ws.data.ls) === Float32
+        @test eltype(data.gradient) === Float64 && eltype(data.step) === Float64
         hasproperty(iteratedata, :lambda) && @test iteratedata.lambda isa Float64
         # Zero allocation per iteration: a warm run with the workspace allocates nothing (the sparse
         # Schur system's CHOLMOD allocates inside SuiteSparse, rules.md 21)
-        cholmod = hasproperty(data.linsystem, :solver_ws) && data.linsystem.solver_ws isa SparseArrays.CHOLMOD.Factor
+        cholmod = hasproperty(ws.data.ls, :solver_ws) && ws.data.ls.solver_ws isa SparseArrays.CHOLMOD.Factor
         if !(kind === :schursparse && pr_linsolver(kind) === :auto) && !cholmod
             warm(x, obj, o, w) = @allocated optimize!(x, obj, o; workspace = w)
             warm(copy(x0), obj32, opts, ws)
@@ -151,7 +151,7 @@ end
         @test isconverged(r64) && isconverged(r32)
         @test abs(r32.bestcost - r64.bestcost) <= 1e-6 * abs(r64.bestcost)
         ws = OptimizationWorkspace(copy(x0), obj32, opts)
-        @test systemeltype(ws.data.data.linsystem) === Float32 && eltype(getr(getA(ws.data.data.linsystem))) === Float64
+        @test systemeltype(ws.data.ls) === Float32 && eltype(getr(getA(ws.data.ls))) === Float64
         warm(x, obj, o, w) = @allocated optimize!(x, obj, o; workspace = w)
         warm(copy(x0), obj32, opts, ws)
         @test warm(copy(x0), obj32, opts, ws) == 0
@@ -182,7 +182,7 @@ pr_qrsolvers(::Type{SparseMatrixCSC{Float32, Int}}) = Float32 <: SparseArrays.CH
         @test abs(r32.bestcost - r64.bestcost) <= 1e-6 * abs(r64.bestcost)
         @test eltype(x32) === Float64 && r32.bestcost isa Float64
         ws = OptimizationWorkspace(copy(x0), obj32, opts)
-        @test systemeltype(ws.data.data.linsystem) === Float32 && eltype(getb(ws.data.data.linsystem)) === Float64
+        @test systemeltype(ws.data.ls) === Float32 && eltype(ws.data.data.gradient) === Float64
         # Zero allocation per iteration on the dense reduced storage (the sparse one's CHOLMOD and LDLFactorizations
         # allocate inside the library, as in Float64)
         if R <: Matrix
@@ -227,7 +227,7 @@ end
     for T in (Float64, Float32)
         ls = makehessiansystem(zeros(T, 2, 2), :auto)
         @test SOO.dampingcap(ls) == Float64(eps(T))^(3 / 4)
-        @test SOO.lambdafloor(SOO.construct(SOO.static(:levenbergmarquardt_dtd), ls, SOO.True()), SOO.OptimizationInternal(ls, zeros(2))) == min(Float64(eps(T)), Float64(eps(T))^(3 / 4))
+        @test SOO.lambdafloor(SOO.construct(SOO.static(:levenbergmarquardt_dtd), ls, SOO.True()), ls) == min(Float64(eps(T)), Float64(eps(T))^(3 / 4))
     end
     @test SOO.scalingfloor(Float64) == 1e-8
     @test SOO.scalingfloor(Float32) ≈ Float64(eps(Float32))^(1 / 2)

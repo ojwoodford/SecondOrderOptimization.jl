@@ -1,5 +1,5 @@
 using SecondOrderOptimization, LinearAlgebra, SparseArrays, Static, StaticArrays, Test
-using DampedLinearSolve: DampedLinearSolve, getA, getb, getx
+using DampedLinearSolve: DampedLinearSolve, getA
 
 # A Hessian declared constant (`HessianObjective`'s `constanthessian`). The problem is a residual with a fixed
 # Jacobian J that is only close to its derivative, as in an inverse-compositional alignment: g = Jᵀr(x) and H = JᵀJ, so
@@ -34,10 +34,10 @@ end
 ch_linearization(form, p) = form === :value ? ValueLinearization(CHByValue(p)) : CHInPlace(p)
 ch_objective(form, p, constant; H = nothing) = HessianObjective(ch_f(p), ch_linearization(form, p); H, constanthessian = static(constant))
 
-# The trace of a run: every cost, trial point, gradient and Hessian the callback sees, and the result
+# The trace of a run: every cost, trial point, gradient and step the callback sees, and the result
 function ch_run(x0, obj, opts; kw...)
     trace = Any[]
-    cb = (cost, xt, data, itdata) -> (push!(trace, (cost, copy(xt), copy(getb(data.linsystem)), copy(getA(data.linsystem)), copy(getx(data.linsystem)))); (cost, 0))
+    cb = (cost, xt, data, itdata) -> (push!(trace, (cost, copy(xt), copy(data.gradient), copy(data.step))); (cost, 0))
     x, r = optimize(x0, obj, opts; callback = cb, kw...)
     return trace, x, (r.startcost, r.bestcost, r.niterations, r.costcomputations, r.gradientcomputations, r.linearsolves, r.termination)
 end
@@ -241,14 +241,14 @@ end
 SecondOrderOptimization.reset!!(c::CHCounting) = CHCounting(SecondOrderOptimization.reset!!(c.it))
 SecondOrderOptimization.restrictedstep(c::CHCounting) = SecondOrderOptimization.restrictedstep(c.it)
 SecondOrderOptimization.triallinearization(c::CHCounting) = SecondOrderOptimization.triallinearization(c.it)
-function SecondOrderOptimization.iterate!!(c::CHCounting, data, f, fdf!, options)
-    CH_UNFACTORED[] += !ch_isvalid(data.linsystem.factor.valid)
-    it, data, cost = SecondOrderOptimization.iterate!!(c.it, data, f, fdf!, options)
-    return CHCounting(it), data, cost
+function SecondOrderOptimization.iterate!!(c::CHCounting, data, ls, f, fdf!, options)
+    CH_UNFACTORED[] += !ch_isvalid(ls.factor.valid)
+    it, data, ls, cost = SecondOrderOptimization.iterate!!(c.it, data, ls, f, fdf!, options)
+    return CHCounting(it), data, ls, cost
 end
-function SecondOrderOptimization.linearize!!(c::CHCounting, data, fdf!)
-    it, data, cost = SecondOrderOptimization.linearize!!(c.it, data, fdf!)
-    return CHCounting(it), data, cost
+function SecondOrderOptimization.linearize!!(c::CHCounting, data, ls, fdf!)
+    it, data, ls, cost = SecondOrderOptimization.linearize!!(c.it, data, ls, fdf!)
+    return CHCounting(it), data, ls, cost
 end
 @testset "constant Hessian: one factorization per run, :$it, callbackchangesstate = $ccs" for it in (:ch_newton, :ch_dogleg), ccs in (false, true)
     opts = OptimizationOptions(iterator = it, callbackchangesstate = ccs)
@@ -256,7 +256,7 @@ end
     for p in (CHProblem(), CHProblem(1.7), CHProblem())
         CH_UNFACTORED[] = 0
         _, r = optimize(CH_X0, ch_objective(:value, p, true), opts; workspace = ws)
-        @test r.niterations > 3 && CH_UNFACTORED[] == 1
+        @test r.niterations > 3 && CH_UNFACTORED[] == 0   # a static system's is computed before the first iteration
     end
 end
 @testset "constant Hessian: one factorization per run, $storage, :$it, :$ls" for storage in (:dense, :sparse), it in (:ch_newton, :ch_dogleg), ls in (:auto, :ldl)
@@ -266,5 +266,27 @@ end
         CH_UNFACTORED[] = 0
         r = optimize!(ch_x0(p), ch_large(p, storage, true), opts; workspace = ws)
         @test r.niterations > 3 && CH_UNFACTORED[] == 1
+    end
+end
+
+# What the state and the iterator's data hold: vectors alone, no matrix; the spare is a gradient; and nothing is allocated
+@testset "constant Hessian: no matrix in the loop's state, :$it" for it in (CH_ITERATORS..., :ch_newton, :ch_dogleg)
+    SOO = SecondOrderOptimization
+    p = CHProblem()
+    opts = OptimizationOptions(iterator = it)
+    ws = OptimizationWorkspace(CH_X0, ch_objective(:value, p, true), opts)
+    data, itdata = ws.data.data, ws.data.itdata
+    @test data.gradient isa SVector{3, Float64} && data.step isa SVector{3, Float64} && data.scratch === nothing
+    @test SOO.trialsystem(itdata) === nothing
+    tl = SOO.triallinearization(itdata)
+    @test isnothing(tl) || tl.gradient isa SVector{3, Float64}
+    ch_noallocs(CH_X0, ch_objective(:value, p, true), opts, ws)
+    @test ch_noallocs(CH_X0, ch_objective(:value, p, true), opts, ws) == 0
+end
+@testset "constant Hessian: solvesundamped" begin
+    II = SecondOrderOptimization.IteratorInterface
+    ls = DampedLinearSolve.makehessiansystem(static(3), static(:auto))
+    for (it, undamped) in ((:newton, True()), (:dogleg, True()), (:levenbergmarquardt, False()), (:levenbergmarquardt_dtd, False()), (:ch_newton, True()))
+        @test II.solvesundamped(II.construct(static(it), ls, False())) === undamped
     end
 end

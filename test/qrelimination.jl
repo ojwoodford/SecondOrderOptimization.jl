@@ -1,7 +1,7 @@
 using SecondOrderOptimization, BlockLinearSystems, Krylov, SparseArrays, LinearAlgebra, Static, Random, Test
 using Polyester   # BlockLinearSystems' kernels thread only with Polyester loaded (a dependency from BlockLinearSystems 0.3.10)
-using SecondOrderOptimization: dampen!, zero!, Success, NotPositiveDefinite, check_linear_system   # internal names
-using SecondOrderOptimization: getA, getb, getx, solve!
+using SecondOrderOptimization: zero!, Success, NotPositiveDefinite, check_linear_system   # internal names
+using SecondOrderOptimization: getA, solve!
 include("fixtures/load.jl"); loadfixtures("tp3.jl")
 const SOO = SecondOrderOptimization
 
@@ -17,7 +17,7 @@ const SOO = SecondOrderOptimization
             aD, aP = tp3_solve!(lsD, :qr, lambda, scaling), tp3_solve!(lsP, :qr, lambda, scaling)
             @test aD == aP
             aD == Success || continue
-            @test getx(lsP) ≈ getx(lsD) rtol = 1e-12
+            @test lsP.x ≈ lsD.x rtol = 1e-12
         end
         # (That the sparse reduced system's J̃ and r̃ are the dense path's, entry for entry, and that filling them
         # allocates nothing, is BlockLinearSystems' test: they are its reduced system's internals.)
@@ -36,9 +36,8 @@ const SOO = SecondOrderOptimization
             GC.gc()
             xw .= 0.1
             res = optimize!(xw, obj, opts; workspace = ws)
-            lsw = ws.data.data.linsystem
             @test isconverged(res) && res.linearsolves > 0
-            @test res.optimizeallocations == res.linearsolves * tp6_allocations(ws.data.data.linsystem, 0.3, nothing)
+            @test res.optimizeallocations == res.linearsolves * tp6_allocations(Problem(ws.data.ls), 0.3, nothing)
         end
     end
 

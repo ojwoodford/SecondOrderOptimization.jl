@@ -14,7 +14,7 @@ const SO = SecondOrderOptimization
         for s in (:auto, :ldl)
             ls = @inferred SO.hessian_linearsystem(x0, nothing, static(s))   # static, as OptimizationOptions passes it
             @test (ls isa DampedLinearSolve.StaticLinearSystem) == usesstaticsystem(x0)
-            @test length(SO.getx(ls)) == SO.dynamic(SO.nvars(x0))   # sized by nvars, not length
+            @test length(DampedLinearSolve.zerovector(ls)) == SO.dynamic(SO.nvars(x0))   # sized by nvars, not length
         end
     end
     # An SVector above the limit still optimizes, through a dense system

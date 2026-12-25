@@ -7,7 +7,7 @@ function printoutcallback(cost, x_trial, data, trailingargs...)
         println("iter      cost      cost_change    |step|")
         @printf("% 4d % 8e  % 4.3e   % 3.2e\n", 0, prevcost, 0, 0)
     end
-    @printf("% 4d % 8e  % 4.3e   % 3.2e\n", data.iternum, cost, prevcost - cost, fast_norm(getx(data.linsystem)))
+    @printf("% 4d % 8e  % 4.3e   % 3.2e\n", data.iternum, cost, prevcost - cost, fast_norm(data.step))
     return cost, 0
 end
 
@@ -18,7 +18,7 @@ function printoutcallback(cost, data, trradius::Float64)
         println("iter      cost      cost_change    |step|    tr_radius")
         @printf("% 4d % 8e  % 4.3e   % 3.2e   % 2.1e\n", 0, prevcost, 0, 0, trradius)
     end
-    @printf("% 4d % 8e  % 4.3e   % 3.2e   % 2.1e\n", data.iternum, cost, prevcost - cost, fast_norm(getx(data.linsystem)), trradius)
+    @printf("% 4d % 8e  % 4.3e   % 3.2e   % 2.1e\n", data.iternum, cost, prevcost - cost, fast_norm(data.step), trradius)
     return cost, 0
 end
 
@@ -47,7 +47,7 @@ end
 function storecostscallback(store::CostTrajectory, cost, x_trial, data, unusedargs...)
     push!(store.costs, cost)
     push!(store.times_ns, Base.time_ns() - data.start.time_ns)
-    push!(store.steps, Vector{Float64}(getx(data.linsystem)))
+    push!(store.steps, Vector{Float64}(data.step))
     return (cost, 0)
 end
 
