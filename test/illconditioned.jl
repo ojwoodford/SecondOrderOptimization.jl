@@ -1,5 +1,6 @@
 using SecondOrderOptimization, SparseArrays, LinearAlgebra, Test
-using DampedLinearSolve: makehessiansystem, getb, dampen!, solve!, max_diag, Success
+include("fixtures/load.jl"); loadfixtures("problem.jl")
+using DampedLinearSolve: makehessiansystem, solve!, max_diag, Success
 
 # Iterators on problems whose Hessian spans more than the solver resolves
 
@@ -60,10 +61,10 @@ end
         H = copy(obj.H); g = zeros(n)
         f0 = obj.fdf!(g, H, x0)
         for s in (:ldl, :cholesky)
-            ls = makehessiansystem(copy(H), s); getb(ls) .= g
-            dampen!(ls, 0.0)
+            ls = Problem(makehessiansystem(copy(H), s), g)
+            damp!(ls, 0.0)
             @test solve!(ls, s) != Success
-            dampen!(ls, eps() * max_diag(ls))
+            damp!(ls, eps() * max_diag(ls))
             @test solve!(ls, s) == Success
             for iter in (:newton, :dogleg)
                 x, r = optimize(copy(x0), obj, OptimizationOptions(iterator = iter, maxiters = 1, linsolver = s))

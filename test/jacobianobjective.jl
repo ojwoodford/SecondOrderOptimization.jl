@@ -1,8 +1,8 @@
 using SecondOrderOptimization, StaticArrays, SparseArrays, LinearAlgebra, Static, Random, Test
-using SecondOrderOptimization: auto_solver, cholesky_solver, ldl_solver, qr_solver, dampen!, zero!, Success, NotPositiveDefinite   # internal names
-include("fixtures/load.jl"); loadfixtures("gradientdescent.jl", "termbits.jl", "lsq_problems.jl")
+using SecondOrderOptimization: auto_solver, cholesky_solver, ldl_solver, qr_solver, zero!, Success, NotPositiveDefinite   # internal names
+include("fixtures/load.jl"); loadfixtures("gradientdescent.jl", "problem.jl", "termbits.jl", "lsq_problems.jl")
 const SOO = SecondOrderOptimization
-using SecondOrderOptimization: getA, getb, getx, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
+using SecondOrderOptimization: getA, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
 
 # J1, J4: JacobianObjective, its validation, and the optimize / optimize! entry points
 
@@ -123,12 +123,12 @@ SOO.update(x::Rot3, dx, start=1) = Rot3(x.R * expso3(SVector(dx[start], dx[start
         A = randn(rng, 12, 4); b = randn(rng, 12)
         obj = JacobianObjective(x -> 0.5 * sum(abs2, A * x - b), (r, J, x) -> (r .= A * x - b; J .= A; 0.5 * sum(abs2, r)), 12)
         for x0 in (zeros(4), randn(rng, 4), 1e3 * randn(rng, 4))
-            ls = SOO.objective_linearsystem(x0, obj, :auto)
+            ls = Problem(SOO.objective_linearsystem(x0, obj, :auto))
             zero!(ls)
-            SOO.linearizer(obj)(getb(ls), getA(ls), x0)
-            dampen!(ls, 0.0)
+            SOO.linearizer(obj)(ls.b, getA(ls), x0)
+            damp!(ls, 0.0)
             @test solve!(ls, :auto) == Success
-            @test x0 - getx(ls) ≈ A \ b rtol=1e-11
+            @test x0 - ls.x ≈ A \ b rtol=1e-11
         end
         x, res = optimize(randn(rng, 4), obj, OptimizationOptions(gtol=1e-10))
         @test isconverged(res)
@@ -222,8 +222,8 @@ SOO.update(x::Rot3, dx, start=1) = Rot3(x.R * expso3(SVector(dx[start], dx[start
         resid(x) = @. a * (x[1] + x[2]) + c * x[3] - y
         jac(x) = hcat(a, a, c)
         objJ, _ = lsq_objectives(resid, jac, 15, 3)
-        ls = SOO.objective_linearsystem(zeros(3), objJ, :auto)
-        zero!(ls); SOO.linearizer(objJ)(getb(ls), getA(ls), zeros(3)); dampen!(ls, 0.0)
+        ls = Problem(SOO.objective_linearsystem(zeros(3), objJ, :auto))
+        zero!(ls); SOO.linearizer(objJ)(ls.b, getA(ls), zeros(3)); damp!(ls, 0.0)
         @test solve!(ls, :auto) == NotPositiveDefinite
         x, res = optimize(zeros(3), objJ, OptimizationOptions())
         costmin = 0.5 * sum(abs2, hcat(a, c) * (hcat(a, c) \ y) - y)
@@ -320,7 +320,7 @@ SOO.update(x::Rot3, dx, start=1) = Rot3(x.R * expso3(SVector(dx[start], dx[start
         # the trial variant reuses the trial linearization, so it needs fewer cost evaluations
         @test res_trial.costcomputations < res_plain.costcomputations
         @test res_trial.niterations == res_plain.niterations
-        @test SOO.construct(static(:levenbergmarquardt), SOO.objective_linearsystem([0.0, 0.0], objJ, :auto), False()).tl isa SOO.TrialLinearization{<:SOO.DampedLinearSolve.DenseJacobianLinearSystem}
+        @test SOO.construct(static(:levenbergmarquardt), SOO.objective_linearsystem([0.0, 0.0], objJ, :auto), False()).tl isa SOO.TrialLinearization{Vector{Float64}, <:SOO.DampedLinearSolve.DenseJacobianLinearSystem}
     end
 
     @testset "Non-finite residuals or Jacobians stop the run" begin
@@ -372,7 +372,7 @@ SOO.update(x::Rot3, dx, start=1) = Rot3(x.R * expso3(SVector(dx[start], dx[start
         x3, _ = optimize([0.0, 0.0], obj3, opts; workspace=ws)
         @test x3 ≈ [1.0, 2.0]
         @test SOO.workspacevalid(ws, [0.0, 0.0], opts, key(obj3)) && !SOO.workspacevalid(ws, [0.0, 0.0], opts, key(objJ))
-        @test size(getA(ws.data.data.linsystem).J) == (3, 2)
+        @test size(getA(ws.data.ls).J) == (3, 2)
         xh, _ = @test_logs (:warn, r"emptied") optimize([3.0, 3.0], objH, opts; workspace=OptimizationWorkspace([-1.2, 1.0], objJ, opts))
         @test xh ≈ [0.0, 0.0] atol=1e-8
         xj, _ = @test_logs (:warn, r"emptied") optimize([-1.2, 1.0], objJ, opts; workspace=OptimizationWorkspace([3.0, 3.0], objH, opts))

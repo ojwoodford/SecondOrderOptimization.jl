@@ -1,27 +1,13 @@
 using SecondOrderOptimization, SparseArrays, LinearAlgebra, Static, Random, Test
 import DampedLinearSolve
-using SecondOrderOptimization: dampen!, zero!, copy_structure, Success, NotPositiveDefinite, check_linear_system   # internal names
-using SecondOrderOptimization: getA, getb, getx, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
-include("fixtures/load.jl"); loadfixtures("termbits.jl")
+include("fixtures/load.jl"); loadfixtures("problem.jl", "termbits.jl")
 const SOO = SecondOrderOptimization
 
 # TP1: the sparse Jacobian system (a SparseMatrixCSC{Float64, Int} Jacobian, solved by SPQR) against
 # the dense Jacobian system on the same J
 
-# Both systems set to J and r as a linearization leaves them (b = Jᵀr)
-function tp1_pair(J::SparseMatrixCSC, r)
-    ls, ld = DampedLinearSolve.SparseJacobianLinearSystem(copy(J)), DampedLinearSolve.DenseJacobianLinearSystem(Matrix(J))
-    for s in (ls, ld)
-        zero!(s)
-        getA(s).r .= r
-        DampedLinearSolve.jtr!(getb(s), getA(s).J, getA(s).r)
-    end
-    return ls, ld
-end
-
-tp1_solve!(ls, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(:qr)))
+tp1_solve!(ls, lambda, scaling) = (damp!(ls, lambda, scaling); solve!(ls, static(:qr)))
 tp1_allocations(ls, lambda) = (tp1_solve!(ls, lambda, nothing); Base.@allocations tp1_solve!(ls, lambda, nothing))
-tp1_bytes(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f(args...))
 
 # The exponential fit of the JacobianObjective docstring, written without allocating, with J's
 # stored entries set through `nonzeros` (the prototype stores both full columns)
@@ -72,7 +58,7 @@ tp1_run(x, obj, opts, ws) = (x .= (1.0, 0.0); optimize!(x, obj, opts; workspace 
             tp1_run(x, obj, opts, ws)
             GC.gc()   # pending finalizers (SuiteSparse objects of earlier tests) would count as allocations
             res = tp1_run(x, obj, opts, ws)
-            k = tp1_allocations(ws.data.data.linsystem, 1.0)
+            k = tp1_allocations(Problem(ws.data.ls), 1.0)
             @test isconverged(res) && res.linearsolves > 0
             @test res.initallocations == 0
             @test res.optimizeallocations == res.linearsolves * k
@@ -98,20 +84,20 @@ tp1_run(x, obj, opts, ws) = (x .= (1.0, 0.0); optimize!(x, obj, opts; workspace 
         opts = OptimizationOptions()
         P = sparse(1.0I, 2, 2)
         ws = OptimizationWorkspace([1.0, 2.0], JacobianObjective(f, rj!, P), opts)
-        sys = ws.data.data.linsystem
+        sys = ws.data.ls
         x, res = optimize([1.0, 2.0], JacobianObjective(f, rj!, copy(P)), opts; workspace = ws)
-        @test ws.data.data.linsystem === sys && isconverged(res) && norm(x) < 1e-12
+        @test ws.data.ls === sys && isconverged(res) && norm(x) < 1e-12
         P2 = sparse([1.0 1.0; 0.0 1.0])
         rj2!(r, J, x) = (r .= x; nonzeros(J) .= (1.0, 0.0, 1.0); f(x))
         x, res = optimize([1.0, 2.0], JacobianObjective(f, rj2!, P2), opts; workspace = ws)
-        @test ws.data.data.linsystem !== sys && isconverged(res)
+        @test ws.data.ls !== sys && isconverged(res)
         # and a sparse Jacobian's workspace is not reused for a sparse Hessian of the same pattern
         # (an untyped workspace, which can hold either)
         wsany = OptimizationWorkspace()
         optimize([1.0, 2.0], JacobianObjective(f, rj!, sparse(1.0I, 2, 2)), opts; workspace = wsany)
-        @test wsany.data.data.linsystem isa DampedLinearSolve.SparseJacobianLinearSystem
+        @test wsany.data.ls isa DampedLinearSolve.SparseJacobianLinearSystem
         fdf!(gr, H, x) = (gr .= x; H[1, 1] = H[2, 2] = 1.0; f(x))
         x, res = optimize([1.0, 2.0], HessianObjective(f, fdf!; H = sparse(1.0I, 2, 2)), opts; workspace = wsany)
-        @test wsany.data.data.linsystem isa DampedLinearSolve.SparseLinearSystem && isconverged(res)
+        @test wsany.data.ls isa DampedLinearSolve.SparseLinearSystem && isconverged(res)
     end
 end

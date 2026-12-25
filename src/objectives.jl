@@ -6,6 +6,9 @@ returns the cost, the gradient and the Hessian at `x` as values (an `SVector` an
 `SHermitianCompact`, say), which the optimizer hands to the linear system without writing them to memory.
 `HessianObjective(f, ValueLinearization(fdf))` is used as `HessianObjective(f, fdf!)` is.
 
+With `constanthessian = static(true)` ([`HessianObjective`](@ref)), `fdf` also has the method
+`fdf(x, nothing) -> (cost, g)`, which every linearization of a run after its first calls.
+
 The linear system must be static: `x0` of static size with at most `MAX_STATIC_SYSTEM` variables and `H = nothing`,
 or a static Hessian prototype (an `SMatrix` or `MMatrix`). Any other combination is an `ArgumentError` before
 anything is evaluated. Only the lower triangle of `H` is read (as `SHermitianCompact` stores it), so `H` must be
@@ -22,11 +25,11 @@ x, result = optimize(SVector(-1.2, 1.0), HessianObjective(f, ValueLinearization(
 ```
 """
 struct ValueLinearization{FDF}
-    fdf::FDF     # fdf(x) -> (cost, g, H)
+    fdf::FDF     # fdf(x) -> (cost, g, H), and for a constant Hessian fdf(x, nothing) -> (cost, g)
 end
 
 """
-    HessianObjective(f, fdf!; H = nothing)
+    HessianObjective(f, fdf!; H = nothing, constanthessian = static(false))
 
 An objective given by its cost and by its gradient and Hessian, for [`optimize`](@ref) and
 [`optimize!`](@ref).
@@ -41,6 +44,24 @@ An objective given by its cost and by its gradient and Hessian, for [`optimize`]
   DampedLinearSolve's linear-system contract (a `SchurBlockHessian`, for Schur-complement elimination).
   The type of `H` selects the linear system, including elimination for a `SchurBlockHessian`; the
   `linsolver` option then names the solver for that system.
+- `constanthessian = static(true)` declares that the Hessian does not depend on `x` (see below). A `StaticBool`, or a
+  `Bool`, which is converted to one.
+
+# A constant Hessian
+For a cost whose Hessian is the same at every `x` (a linear least-squares problem, or a residual whose Jacobian is
+constant, as in an inverse-compositional alignment), `constanthessian = static(true)` has it computed once per run. The
+first linearization of each `optimize` or `optimize!` is the usual call; every later one of that run asks for the
+gradient alone, passing `nothing` in place of `H`:
+- in place, `fdf!(g, nothing, x) -> cost`, `g` arriving zeroed as usual;
+- by value, for a [`ValueLinearization`](@ref), `fdf(x, nothing) -> (cost, g)`.
+
+The gradient is the one at `x`, computed in full: nothing is inferred from the Hessian. The Hessian may differ between
+runs, also on a reused workspace. The factorization of the undamped Hessian is kept too, so `:newton` and `:dogleg`
+factorize once per run with `linsolver` `:auto`, `:cholesky` or `:ldl`; the other solvers keep nothing, and a damped solve
+(Levenberg-Marquardt's, or a shifted retry) factorizes as usual. A dense or sparse system holds the kept factor beside
+the storage of a damped solve. The declaration is a promise that is not checked: with a Hessian that does vary, the steps are those
+of the start's Hessian. The linear system must be static, dense or sparse; with another package's prototype (a
+`SchurBlockHessian`) the declaration is an `ArgumentError`.
 
 # The Hessian prototype
 - **Fill both triangles.** `fdf!` must write the full symmetric Hessian. Some solvers read only
@@ -85,12 +106,14 @@ end
 obj = HessianObjective(f, fdf!)
 ```
 """
-struct HessianObjective{F, FDF, HM}
+struct HessianObjective{F, FDF, HM, C <: StaticBool}
     f::F        # f(x) -> cost
     fdf!::FDF   # fdf!(g, H, x) -> cost
     H::HM       # Hessian prototype, or nothing
+    constanthessian::C   # whether the Hessian is the same at every x
 end
-HessianObjective(f, fdf!; H = nothing) = HessianObjective(f, fdf!, H)
+HessianObjective(f, fdf!, H) = HessianObjective(f, fdf!, H, False())
+HessianObjective(f, fdf!; H = nothing, constanthessian = False()) = HessianObjective(f, fdf!, H, makestaticbool(constanthessian))
 
 """
     JacobianObjective(f, resjac!, J)

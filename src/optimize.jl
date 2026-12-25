@@ -26,7 +26,7 @@ end
 
 # What differs between the objective kinds: the checks at entry, the checks before a linear
 # system is built, the linear system, the structure the workspace is keyed on, and the function
-# the iterators call to linearize, `fdf!(b, A, x)`
+# the iterators call to linearize, `fdf!(g, A, x)`
 # LSMR works on a Jacobian. On the normal equations it would work with HᵀH, squaring the
 # condition number a second time (M10), so a HessianObjective rejects it.
 function checkentry(x, obj::HessianObjective, options::OptimizationOptions)
@@ -34,12 +34,22 @@ function checkentry(x, obj::HessianObjective, options::OptimizationOptions)
     return nothing
 end
 checkentry(x, obj::JacobianObjective, options::OptimizationOptions) = checkobjective(x, obj, options)
-checkbuild(x, obj::HessianObjective) = checkhessian(obj.H, dynamic(nvars(x)))
-# A value linearization needs a static system: H = nothing with a static x0 (the optimizer's static rule), or a static
-# prototype
-function checkbuild(x, obj::HessianObjective{<:Any, <:ValueLinearization})
+function checkbuild(x, obj::HessianObjective)
     checkhessian(obj.H, dynamic(nvars(x)))
-    (isnothing(obj.H) ? usesstaticsystem(x) : obj.H isa StaticMatrix) || throw(ArgumentError("A ValueLinearization needs a static " *
+    checkstatic(x, obj)
+    return nothing
+end
+# A value linearization needs a static system: H = nothing with a static x0 (the optimizer's static rule), or a static
+# prototype. A constant Hessian needs one of this package's systems, whose solves leave `A` as it is: not another
+# package's prototype.
+hasstaticsystem(x, obj::HessianObjective) = isnothing(obj.H) ? usesstaticsystem(x) : obj.H isa StaticMatrix
+function checkstatic(x, obj::HessianObjective)
+    !dynamic(obj.constanthessian) || obj.H isa Union{Nothing, AbstractMatrix} || throw(ArgumentError("constanthessian = static(true) " *
+        "needs a static, dense or sparse Hessian: H = nothing or a matrix, not a $(typeof(obj.H)); leave the Hessian undeclared instead."))
+    return nothing
+end
+function checkstatic(x, obj::HessianObjective{<:Any, <:ValueLinearization})
+    hasstaticsystem(x, obj) || throw(ArgumentError("A ValueLinearization needs a static " *
         "linear system: x0 of static size with at most $MAX_STATIC_SYSTEM variables and H = nothing, or a static Hessian prototype " *
         "(an SMatrix or MMatrix). Here x0 is a $(typeof(x)) and H a $(typeof(obj.H)); use an in-place fdf!(g, H, x) instead."))
     return nothing
@@ -47,21 +57,29 @@ end
 checkbuild(x, obj::JacobianObjective) = nothing
 # The linear system for the variables `x`: the optimizer decides its size and whether it is static
 # (`systemsize`), and the prototype its storage
-objective_linearsystem(x, obj::HessianObjective, linsolver) = hessian_linearsystem(x, obj.H, linsolver)
+# and, for a constant Hessian, whether it keeps its factor, which the undamped solves of a run then share.
+objective_linearsystem(x, obj::HessianObjective, linsolver) = hessian_linearsystem(x, obj.H, linsolver, obj.constanthessian)
 objective_linearsystem(x, obj::JacobianObjective, linsolver) = makejacobiansystem(obj.J, systemsize(x), linsolver)
-hessian_linearsystem(x, ::Nothing, linsolver) = makehessiansystem(systemsize(x), linsolver)
-hessian_linearsystem(x, H, linsolver) = makehessiansystem(H, linsolver)
-objective_structure(obj::HessianObjective) = obj.H
+hessian_linearsystem(x, H, linsolver) = hessian_linearsystem(x, H, linsolver, False())
+hessian_linearsystem(x, ::Nothing, linsolver, keepfactor) = makehessiansystem(systemsize(x), linsolver; keepfactor)
+hessian_linearsystem(x, H, linsolver, keepfactor) = makehessiansystem(H, linsolver; keepfactor)
+hessian_linearsystem(x, ::Nothing, linsolver, ::False) = makehessiansystem(systemsize(x), linsolver)
+hessian_linearsystem(x, H, linsolver, ::False) = makehessiansystem(H, linsolver)
+objective_structure(obj::HessianObjective) = hessian_structure(obj.constanthessian, obj.H)
+hessian_structure(::False, H) = H
+hessian_structure(::True, H) = ConstantHessianStructure(H)
 objective_structure(obj::JacobianObjective) = jacobian_structure(obj.J)
 jacobian_structure(J::Integer) = JacobianStructureKey(jacobian_nrows(J))
 jacobian_structure(J::Matrix) = JacobianStructureKey(jacobian_nrows(J), eltype(J))
 jacobian_structure(J::SparseMatrixCSC) = SparseJacobianPattern(J)
 jacobian_structure(J) = JacobianPrototypeKey(structurekey(J))
-linearizer(obj::HessianObjective) = obj.fdf!
+linearizer(obj::HessianObjective) = hessian_linearizer(obj.constanthessian, obj.fdf!)
+hessian_linearizer(::False, fdf!) = fdf!
+hessian_linearizer(::True, fdf!) = ConstantHessian(fdf!)
 linearizer(obj::JacobianObjective) = JacobianLinearize(obj.resjac!)
 
 # How the iterators and the outer loop drive a Jacobian system unchanged: they call
-# `fdf!(getb(ls), getA(ls), x)`, and this wrapper turns that into `resjac!(r, J, x)` on the storage's
+# `fdf!(g, getA(ls), x)`, and this wrapper turns that into `resjac!(r, J, x)` on the storage's
 # J and r, then has the storage form g = Jᵀr and invalidate what it computed from the old J and r
 struct JacobianLinearize{RJ}
     resjac!::RJ
@@ -77,9 +95,8 @@ end
 # Jacobian storage (see `initjacobian!`)
 initlinearization!(cached, obj::HessianObjective) = nothing
 function initlinearization!(cached::RunCache, obj::JacobianObjective)
-    data, iteratedata = cached.data, cached.itdata
-    initjacobian!(data.linsystem, obj.J)
-    initjacobian!(trialsystem(iteratedata), obj.J)
+    initjacobian!(cached.ls, obj.J)
+    initjacobian!(trialsystem(cached.itdata), obj.J)
     return nothing
 end
 
@@ -146,41 +163,45 @@ function run_new(ls, x, obj::AnyObjective, options::OptimizationOptions, callbac
 end
 new_systemtype(x, obj, options, ::Nothing) = Base.promote_op(objective_linearsystem, typeof(x), typeof(obj), typeof(options.linsolver))
 new_systemtype(x, obj, options, workspace) = Base.promote_op(workspace_linearsystem, typeof(x), typeof(obj), typeof(options.linsolver))
+# A new run's state, and the iterator's data
+function newrun(ls, x, startstats, lin, options)
+    data = OptimizationInternal(ls, x, startstats, options.collectstats, lin)
+    return data, construct(options.iterator, iteratorsystem(lin, ls), options.callbackchangesstate)
+end
 function run_new!(ls, x, obj::AnyObjective, options::OptimizationOptions, callback::CB, workspace::WS, structure, startstats::Stats) where {CB, WS}
-    data = OptimizationInternal(ls, x, startstats, options.collectstats, linearizer(obj))
-    iteratedata = construct(options.iterator, ls, options.callbackchangesstate)
+    data, iteratedata = newrun(ls, x, startstats, linearizer(obj), options)
     if !isnothing(workspace)
-        cache = RunCache(data, iteratedata)
+        cache = RunCache(data, iteratedata, ls)
         storeworkspace!(workspace, cachekey(x, options, structure), cache)
-        workspace.data === cache && return run_first_cached!(cache, data, iteratedata, x, obj.f, linearizer(obj), options, callback)
+        workspace.data === cache && return run_first_cached!(cache, data, iteratedata, ls, x, obj.f, linearizer(obj), options, callback)
     end
-    return run_optimize(data, iteratedata, x, obj.f, linearizer(obj), options, callback)
+    return run_optimize(data, iteratedata, ls, x, obj.f, linearizer(obj), options, callback)
 end
 
 # A run on a workspace: its state is built round what the workspace caches. Of what the run leaves, only the variable
 # buffers are cached again (a best-point buffer allocated in the run is there for the next run); everything else that
-# owns storage (a mutable system and its trial copy, the iterators' arrays) is the same object the cache holds, and
-# values (a static system, static variables) are rebuilt by `reset!!`, so they need not come back from the run
+# owns storage (a mutable system and its trial copy, the gradient, the step, the iterators' arrays) is among the objects
+# the cache holds, and values (a static system, static variables) are rebuilt by `reset!!`, so they need not come back from the run
 function run_cached_optimize!(cached::RunCache, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB, startstats::Stats) where {F, FDF, CB}
     data = reset!!(cached.data, x, startstats)
     iteratedata = reset!!(cached.itdata)
-    xr, result, buffers = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+    xr, result, buffers = run_optimize!(data, iteratedata, cached.ls, x, f, fdf!, options, callback)
     cachebuffers!(cached, buffers)
     return xr::typeof(x), result::OptimizationResult
 end
 # The first run on a new workspace, out of line, so that the entry point's common path (a reused workspace) stays small
-@noinline function run_first_cached!(cache::RunCache, data, iteratedata, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {F, FDF, CB}
-    xr, result, buffers = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+@noinline function run_first_cached!(cache::RunCache, data, iteratedata, ls, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {F, FDF, CB}
+    xr, result, buffers = run_optimize!(data, iteratedata, ls, x, f, fdf!, options, callback)
     cachebuffers!(cache, buffers)
     return xr::typeof(x), result::OptimizationResult
 end
-function run_optimize(data, iteratedata, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {F, FDF, CB}
-    xr, result, _ = run_optimize!(data, iteratedata, x, f, fdf!, options, callback)
+function run_optimize(data, iteratedata, ls, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {F, FDF, CB}
+    xr, result, _ = run_optimize!(data, iteratedata, ls, x, f, fdf!, options, callback)
     return xr::typeof(x), result::OptimizationResult
 end
 # The variable buffers a run leaves, for the cache: nothing when the variables are values (nothing to keep), so that the
 # run's final state need not outlive its loop
-runbuffers(data::OptimizationInternal{L, V}) where {L, V} = isbitstype(V) ? nothing : (data.varnext, data.varbest, data.varbestvalid)
+runbuffers(data::OptimizationInternal{G, V}) where {G, V} = isbitstype(V) ? nothing : (data.varnext, data.varbest, data.varbestvalid)
 cachebuffers!(cached::RunCache, ::Nothing) = cached
 function cachebuffers!(cached::RunCache, (varnext, varbest, varbestvalid))
     d = cached.data
@@ -192,9 +213,9 @@ end
 # buffers of the final state, chosen so that none of them is `x`, for a workspace to cache (`runbuffers`). Where the system's
 # type is known only at run time (a static Jacobian system's size), the state's is too, so the callers assert the types
 # of what they return: `x`'s own, and an `OptimizationResult`.
-function run_optimize!(data::D, iteratedata::ID, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
+function run_optimize!(data::D, iteratedata::ID, ls::LS, x, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, LS, F, FDF, CB}
     data = withfield(data, Val(:init), snapshot(data))
-    data, iteratedata, converged = optimizeloop!!(data, iteratedata, f, fdf!, options, callback)
+    data, iteratedata, converged = optimizeloop!!(data, iteratedata, ls, f, fdf!, options, callback)
     data = withfield(data, Val(:optimize), snapshot(data))
     if data.variables !== x
         x = syncvars!(x, data.variables)
@@ -213,14 +234,15 @@ end
 # state may do. (Out of line, so that the loop does not build the message.)
 @noinline callbackchangedcost(given, returned) = throw(ArgumentError("The callback changed the cost (from $given to $returned), but callbackchangesstate is false. A callback that changes the variables or the cost needs OptimizationOptions(callbackchangesstate = true)."))
 
-# The loop. The state `data` and the iterator's data are values: the loop rebinds what each function returns, and
-# returns both with the termination bits.
-@inline function optimizeloop!!(data::D, iteratedata::ID, f::F, fdf!::FDF, options::OptimizationOptions, callback::CB) where {D, ID, F, FDF, CB}
+# The loop. The state `data`, the iterator's data and the linear system (a value, or a reference to a mutable system) are
+# passed and returned: the loop rebinds what each function returns, and returns the first two with the termination bits.
+@inline function optimizeloop!!(data::D, iteratedata::ID, system::LS, f::F, lin::FDF, options::OptimizationOptions, callback::CB) where {D, ID, LS, F, FDF, CB}
     stoptime = typemax(UInt64) - options.maxtime <= Base.time_ns() ? typemax(UInt64) : Base.time_ns() + options.maxtime
     stalls = 0       # consecutive iterations without a significant improvement of the best cost
     rose = false    # whether the previous iteration raised the cost (for the best-point bookkeeping)
 
-    data, cost = @inline computelinearization!!(data, fdf!, data.variables)
+    data, ls, cost = @inline firstlinearization!!(data, system, lin, iteratedata, options.linsolver)
+    fdf! = laterlinearization(lin)   # what every linearization of the run after the first calls
     data = withfield(withfield(data, Val(:startcost), cost), Val(:bestcost), cost)
     refcost = cost  # the best cost when `stalls` was last reset
     lowsince = Inf  # the lowest cost of the iterations since then (excluding the one that reset it)
@@ -229,7 +251,7 @@ end
     converged = 0
     converged |= isinf(cost)                                         << 0
     converged |= isnan(cost)                                         << 1
-    maxgrad = maximum(abs, getgrad(data.linsystem))::Float64
+    maxgrad = maximum(abs, getgradient(data))::Float64
     converged |= isinf(maxgrad)                                      << 11
     converged |= isnan(maxgrad)                                      << 12
     converged |= (converged != 0)                                    << 10
@@ -238,7 +260,7 @@ end
 
     while converged == 0
         data = withfield(data, Val(:iternum), data.iternum + 1)
-        iteratedata, data, cost_ = @inline iterate!!(iteratedata, data, f, fdf!, options)
+        iteratedata, data, ls, cost_ = @inline iterate!!(iteratedata, data, ls, f, fdf!, options)
         # The sentinels are NaNs with their own bit patterns; any other NaN is a trial point's cost, handled below
         # (NO_STEP: no step to test and no trial point to move to or show the callback)
         if isnan(cost_)
@@ -248,7 +270,6 @@ end
                 break
             end
         end
-        data = undamp!!(data)   # so that an iterator need not, and the callback sees the undamped system
         cost, terminate = callback(cost_, data.varnext, data, iteratedata)
         dynamic(options.callbackchangesstate) || isequal(cost, cost_) || callbackchangedcost(cost_, cost)
 
@@ -292,7 +313,7 @@ end
 
         data = swapvars(data, Val(:variables), Val(:varnext))
 
-        maxstep = maximum(abs, getx(data.linsystem))::Float64
+        maxstep = maximum(abs, getstep(data))::Float64
         converged |= isinf(cost)                                         << 0
         converged |= isnan(cost)                                         << 1
         converged |= (unrestricted && dcost < abs(data.bestcost) * options.reldcost) << 2
@@ -320,8 +341,8 @@ end
             break
         end
 
-        iteratedata, data, _ = @inline linearize!!(iteratedata, data, fdf!)
-        maxgrad = maximum(abs, getgrad(data.linsystem))::Float64
+        iteratedata, data, ls, _ = @inline linearize!!(iteratedata, data, ls, fdf!)
+        maxgrad = maximum(abs, getgradient(data))::Float64
         converged |= isinf(maxgrad)                                      << 11
         converged |= isnan(maxgrad)                                      << 12
         converged |= (maxgrad < options.gtol)                            << 13

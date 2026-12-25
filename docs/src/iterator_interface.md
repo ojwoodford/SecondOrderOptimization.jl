@@ -21,15 +21,23 @@ so a method you add, written `IteratorInterface.iterate!!(...) = ...`, extends t
 
 ## Values and the may-mutate functions
 
-The loop's state `data` is an immutable value, and so is the linear system when it is static (a small problem: see
+The loop hands an iterator two things: its state `data`, which holds the variables, the gradient, the step and the costs,
+and the linear system `ls`, the matrix side of the problem (the Hessian or the Jacobian, with whatever factor the solver
+keeps). The two are apart because the state changes many times in an iteration and the matrix does not.
+
+The state is an immutable value, and so is the linear system when it is static (a small problem: see
 DampedLinearSolve's "Mutable systems and value systems"). Every function of the interface that changes something is
-spelled with `!!` and **returns what it changed, first, then its result**: `data, ok = solvestep!!(data, options, λ)`,
-`data = settrial!!(data)`, `itdata, data, cost = iterate!!(itdata, data, f, fdf!, options)`. The caller carries on
-with what is returned. For a dynamic system the state holds a mutable system, which is changed in place and returned
-in the state; for a static system the system is a value, and a new one is returned. One iterator, written once
-against the `!!` functions, runs on both, and on a static system the compiler can keep the whole system in
-registers. An iterator's own data may be immutable too (the built-in iterators' are): `iterate!!`, `linearize!!` and
-`reset!!` return it.
+spelled with `!!` and **returns what it changed, first, then its result**: `data, ok = solvestep!!(data, ls, options, λ)`,
+`data = settrial!!(data)`, `itdata, data, ls, cost = iterate!!(itdata, data, ls, f, fdf!, options)`. The caller carries on
+with what is returned. For a dynamic system the gradient and the step are arrays and the system a mutable object, changed
+in place and returned; for a static system all three are values, and new ones are returned. One iterator, written once
+against the `!!` functions, runs on both, and on a static system the compiler can keep them in registers. An iterator's
+own data may be immutable too (the built-in iterators' are): `iterate!!`, `linearize!!` and `reset!!` return it.
+
+An iterator changes the system only by linearizing ([`linearizetrial!!`](@ref), [`linearize!!`](@ref)); otherwise it hands
+`ls` to the functions that solve with it or read it, and returns it. The damping belongs to neither: it is an argument of
+each solve. When the Hessian is declared constant ([`HessianObjective`](@ref)'s `constanthessian`) the same iterator works
+unchanged; every linearization after the first then sets the gradient alone and leaves `ls` as it is.
 
 ```@docs; canonical=false
 SecondOrderOptimization.IteratorInterface
@@ -38,7 +46,7 @@ SecondOrderOptimization.IteratorInterface
 ## What an iterator defines
 
 An iterator is named by a symbol, `:name`, which selects it in [`OptimizationOptions`](@ref)`(iterator = :name)`. It
-defines four methods, and may define three more:
+defines four methods, and may define four more:
 
 - [`iteratorname`](@ref) for `StaticSymbol{:name}` (required): its display name. Defining this method registers the
   symbol.
@@ -50,10 +58,12 @@ defines four methods, and may define three more:
 - [`iterate!!`](@ref) (required): one iteration.
 - [`restrictedstep`](@ref) (optional, default `false`): whether the step last returned was held back by the
   iterator's safeguard.
+- [`solvesundamped`](@ref) (optional, default `static(true)`): whether the iterator ever solves the undamped system, for
+  which a constant Hessian's factor is worth keeping.
 - [`triallinearization`](@ref) (optional, default `nothing`): the iterator's trial linearization, if it holds one.
 - [`linearize!!`](@ref) (optional, required with a trial linearization): the linearization at the point the loop
   moved to. The default evaluates `fdf!` there; an iterator holding a trial linearization defines it from
-  `linearize!!(tl, data, fdf!)`, which swaps the trial linearization in when it is ready.
+  `linearize!!(tl, data, ls, fdf!)`, which swaps the trial linearization in when it is ready.
 
 ```@docs
 iteratorname
@@ -61,13 +71,15 @@ construct
 reset!!
 iterate!!
 restrictedstep
+solvesundamped
 triallinearization
 linearize!!
 ```
 
 ## What `iterate!!` returns
 
-`iterate!!(itdata, data, f, fdf!, options)` returns the iterator's data, the state, and a `Float64`, one of:
+`iterate!!(itdata, data, ls, f, fdf!, options)` returns the iterator's data, the state, the linear system, and a `Float64`,
+one of:
 
 - **the cost at the trial point**, which it has set with [`settrial!!`](@ref), leaving the step it took in
   [`getstep`](@ref)`(data)`;
@@ -78,8 +90,8 @@ linearize!!
 A trial point whose cost is `NaN` is returned as that cost, not as `NO_STEP`: the loop then moves there and tests
 the step as usual, and stops with `TERMINATION_COST_NAN`.
 
-`data` is the loop's state. Its type and fields are internal: an iterator reads it, and changes it, only through the
-functions below. Of `options`, the run's [`OptimizationOptions`](@ref), an iterator reads the fields `dstep` and
+`data` is the loop's state and `ls` the linear system. Their types and fields are internal: an iterator reads them, and
+changes them, only through the functions below. Of `options`, the run's [`OptimizationOptions`](@ref), an iterator reads the fields `dstep` and
 `reldcost` (its smallest useful step, and the relative change in cost below which it may stop retrying), and hands
 `options` itself to [`solvestep!!`](@ref). Annotate `f` and `fdf!` with type parameters (`f::F, fdf!::FDF ... where
 {F, FDF}`): an iterator only passes them on, and without the parameters Julia does not specialise the method on them,
@@ -90,9 +102,6 @@ so that each evaluation is a dynamic call that allocates.
 - **It moves to the returned point, even if its cost is higher**, and keeps the best point itself, returning it at the
   end. An iterator that rejects a step (a damping or a trust region that a trial failed) retries inside `iterate!!`,
   and returns the trial it settles on, accepted or not.
-- **It undamps the system** after `iterate!!` returns a cost, before the callback, so that an iterator need not, and
-  the callback sees the undamped system. An iterator that needs the undamped model within `iterate!!` (to predict the
-  change in cost of a damped step, say) calls [`undamp!!`](@ref) itself.
 - **It reads [`restrictedstep`](@ref)** after an accepted step: a restricted step is small because of the
   iterator's safeguard, not because the run has converged, so the loop does not then test `reldcost` or `dstep`
   (it still tests `absdcost`).
@@ -107,7 +116,6 @@ The linear system, the step and the costs:
 
 ```@docs
 solvestep!!
-undamp!!
 getstep
 setstep!!
 getgradient
@@ -116,8 +124,8 @@ curvature
 maxdiagonal
 getdiagonal!!
 systemisfinite
-systemeltype(::SecondOrderOptimization.OptimizationInternal)
-dampingfloor(::SecondOrderOptimization.OptimizationInternal)
+systemeltype
+dampingfloor
 similarstep
 ```
 
@@ -137,11 +145,11 @@ NO_STEP
 An iterator that expects its trial point to be accepted can linearize there while it computes the cost: the
 linearization (the gradient and the Hessian, or the residual and the Jacobian) gives the cost too, so the iteration
 evaluates `fdf!` once instead of `f` and then `fdf!` at the next point. A [`TrialLinearization`](@ref) in the
-iterator's data holds a spare system for this. The iterator calls [`trialcost!!`](@ref)`(tl, data, f, fdf!, likely)`
+iterator's data holds a spare gradient and a spare system for this (with a constant Hessian, the gradient alone). The iterator calls [`trialcost!!`](@ref)`(tl, data, f, fdf!, likely)`
 for the cost of a trial, with `likely` its guess that the trial will be accepted (Levenberg–Marquardt and dogleg guess
 from the predicted reduction of their first trial), and keeps the `tl` it returns; [`discardtrial!!`](@ref) when it
 rejects that trial; returns `tl` from [`triallinearization`](@ref); and defines [`linearize!!`](@ref) from
-`linearize!!(tl, data, fdf!)`, which swaps the spare system in (a rebinding of the two systems: nothing is evaluated
+`linearize!!(tl, data, ls, fdf!)`, which swaps the spares in (a rebinding: nothing is evaluated
 or copied). Built with `callbackchangesstate = true` the component holds no spare and always evaluates `f`, since the
 callback may change the point or the cost after the trial.
 
@@ -151,7 +159,7 @@ discardtrial!!
 ```
 
 An iterator that always moves to its trial point (Newton) has no need for the spare: it linearizes at the trial point
-into the current system by [`linearizetrial!!`](@ref), and returns that cost from its own [`linearize!!`](@ref).
+by [`linearizetrial!!`](@ref), and returns that cost from its own [`linearize!!`](@ref).
 
 ## Checking an iterator
 

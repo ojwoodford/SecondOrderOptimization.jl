@@ -133,3 +133,7 @@ using Pardiso  # unlocks :pardiso (multi-threaded MKL / Panua direct solver)
 opts = OptimizationOptions(iterator = :newton, linsolver = :pardiso)
 x_opt, res = optimize(x0, HessianObjective(f, fdf!; H = H_sparse_prototype), opts)
 ```
+
+## Use of AI
+
+Much of this package's code and documentation was written with Claude Code, and reviewed by the maintainer.

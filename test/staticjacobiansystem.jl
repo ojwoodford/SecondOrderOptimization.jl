@@ -1,18 +1,8 @@
 using SecondOrderOptimization, StaticArrays, LinearAlgebra, Static, Random, Test
 import DampedLinearSolve
-using SecondOrderOptimization: dampen!, zero!, Success, NotPositiveDefinite, check_linear_system   # internal names
-using SecondOrderOptimization: getA, getb, getx, solve!
 const SOO = SecondOrderOptimization
 
 # TP4: the static Jacobian system for small problems, against the dense Jacobian system
-
-function tp4_set!(ls, r)
-    zero!(ls)
-    getA(ls).r .= r
-    DampedLinearSolve.jtr!(getb(ls), getA(ls).J, getA(ls).r)
-    return ls
-end
-tp4_solve!(ls, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(:qr)))
 
 # The exponential fit (20 residuals, 2 variables: m·n = 40, under the cap), without allocating
 const TP4_T = collect(range(0, 1; length = 20))
@@ -51,7 +41,7 @@ tp4_bytes(x0, obj, opts, ws) = (tp4_run(x0, obj, opts, ws); @allocated tp4_run(x
         @test mk(1.0, 49) isa DampedLinearSolve.DenseJacobianLinearSystem
         @test mk(SVector{17}(zeros(17)), 2) isa DampedLinearSolve.DenseJacobianLinearSystem  # above MAX_STATIC_SYSTEM
         # the workspace's system follows the same rule
-        @test OptimizationWorkspace(x2, JacobianObjective(tp4_cost, tp4_resjac!, ones(20, 2))).data.data.linsystem isa DampedLinearSolve.StaticJacobianLinearSystem
+        @test OptimizationWorkspace(x2, JacobianObjective(tp4_cost, tp4_resjac!, ones(20, 2))).data.ls isa DampedLinearSolve.StaticJacobianLinearSystem
     end
 
     @testset "Every Jacobian iterator: :$it, callbackchangesstate = $ccs" for it in (:levenbergmarquardt, :levenbergmarquardt_dtd, :dogleg, :newton), ccs in (false, true)

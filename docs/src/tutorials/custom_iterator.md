@@ -28,8 +28,8 @@ IteratorInterface.construct(::StaticSymbol{:gradientdescent}, ls, ::StaticBool) 
 IteratorInterface.reset!!(gdd::GradientDescentData) = GradientDescentData(1.0)
 
 # `f` and `fdf!` are only passed on, so type parameters make Julia specialise on them (otherwise each call allocates).
-# Returns the iterator's data, the loop's state and the trial cost, in that order.
-function IteratorInterface.iterate!!(gdd::GradientDescentData, data, f::F, fdf!::FDF, options) where {F, FDF}
+# Returns the iterator's data, the loop's state, the linear system and the trial cost, in that order.
+function IteratorInterface.iterate!!(gdd::GradientDescentData, data, ls, f::F, fdf!::FDF, options) where {F, FDF}
     gradient = getgradient(data)   # finite: the loop stops on a non-finite gradient before iterating
     stepsize = gdd.stepsize
     data = setstep!!(Base.Fix2(*, -stepsize), data, gradient)   # the step: gradient .* -stepsize
@@ -39,7 +39,7 @@ function IteratorInterface.iterate!!(gdd::GradientDescentData, data, f::F, fdf!:
     while !(cost <= getbestcost(data))
         inner_iters += 1
         if inner_iters > 100 || !(stepsize >= floatmin(Float64)) || !isfinite(stepsize)
-            return GradientDescentData(stepsize), data, cost
+            return GradientDescentData(stepsize), data, ls, cost
         end
         if isfinite(cost)
             # Minimiser of the quadratic through the cost and slope at 0 and the cost at the trial
@@ -55,7 +55,7 @@ function IteratorInterface.iterate!!(gdd::GradientDescentData, data, f::F, fdf!:
         data = settrial!!(data)
         data, cost = trialcost!!(data, f)
     end
-    return GradientDescentData(2.0 * stepsize), data, cost
+    return GradientDescentData(2.0 * stepsize), data, ls, cost
 end
 ```
 
@@ -80,14 +80,16 @@ it starts, so that it repeats a first run.
 **`iterate!!`** is one iteration. `data`, the loop's state, is a value too: every function that changes it returns the
 new state first, and the iterator carries on with that one. It reads the gradient (`getgradient(data)`), sets its step
 (`setstep!!`, which applies a function elementwise, here multiplying the gradient by `-stepsize`, and writes into the
-step's storage when the system is a mutable one), sets the trial point from that step (`settrial!!(data)`), and
+step's storage when it is an array), sets the trial point from that step (`settrial!!(data)`), and
 evaluates the cost there (`trialcost!!(data, f)`, which counts and times the evaluation, and returns the state and the
 cost). `Base.Fix2(*, -stepsize)` is used rather than a closure over `stepsize`: the loop reassigns `stepsize`, and a
 closure over a variable that is reassigned boxes it, which allocates. The loop moves to the point `iterate!!`
 returns, even if its cost is higher, so an iterator that wants only descent steps backtracks inside `iterate!!`: here
 until the cost is no higher than the best so far (`getbestcost(data)`), shrinking the step by the minimiser of a
-quadratic fitted along it, or halving it when the trial cost is not finite. After 100 failed trials it returns the
-last one, and the loop's own tests then stop the run. It returns its data for the next iteration, the state, and the trial cost, a `Float64`.
+quadratic fitted along it, or halving it when the trial cost is not finite. `ls`, the linear system,
+is for iterators that solve with the matrix or read it (it is an argument of `solvestep!!`, for example); this one only
+hands it back. After 100 failed trials it returns the last one, and the loop's own tests then stop the run. It returns its
+data for the next iteration, the state, the system, and the trial cost, a `Float64`.
 
 The iterator defines neither `restrictedstep` (its steps are never held back by a safeguard: the default `false`
 stands) nor `linearize!!` (the default linearizes at the point the loop moved to). Nor does it print a value of its own

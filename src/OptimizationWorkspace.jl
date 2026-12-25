@@ -1,9 +1,10 @@
-# What a workspace caches of a run: the loop's state and the iterator's data, as the last run left them. They hold what
-# owns storage (a mutable system and its trial copy, the iterator's arrays, the variable buffers), which the next run's
+# What a workspace caches of a run: the loop's state, the iterator's data and the linear system, as the last run left them.
+# They hold what owns storage (a mutable system and its trial copy, the vectors, the variable buffers), which the next run's
 # state is built round; for a static system they are values.
-mutable struct RunCache{D, ID}
+mutable struct RunCache{D, ID, LS}
     data::D
-    itdata::ID
+    const itdata::ID
+    const ls::LS
 end
 
 mutable struct OptimizationWorkspace{K, D}
@@ -87,6 +88,19 @@ Base.:(==)(a::JacobianPrototypeKey, b::JacobianPrototypeKey) = a.key == b.key
 Base.hash(k::JacobianPrototypeKey, h::UInt) = hash((JacobianPrototypeKey, k.key), h)
 h_structure_key(k::JacobianPrototypeKey) = k
 
+# The structure of a Hessian declared constant: its prototype's, wrapped so that a workspace built for a declared
+# objective is never reused for an undeclared one, nor the reverse
+struct ConstantHessianStructure{HM}
+    H::HM
+end
+struct ConstantHessianKey{K}
+    key::K
+end
+Base.:(==)(a::ConstantHessianKey, b::ConstantHessianKey) = a.key == b.key
+Base.hash(k::ConstantHessianKey, h::UInt) = hash((ConstantHessianKey, k.key), h)
+h_structure_key(s::ConstantHessianStructure) = ConstantHessianKey(h_structure_key(s.H))
+hkeyvalid(key::ConstantHessianKey, s::ConstantHessianStructure) = hkeyvalid(key.key, s.H)
+
 # A `Vector` of variable blocks of one type and total dimension can still differ in the number
 # and sizes of its blocks (e.g. two 3-vectors versus three 2-vectors), so key on those too.
 blocklayout_key(x0) = nothing
@@ -117,9 +131,8 @@ function OptimizationWorkspace(x0, obj::Union{HessianObjective, JacobianObjectiv
     checkentry(x0, obj, options)
     checkbuild(x0, obj)
     ls = workspace_linearsystem(x0, obj, options.linsolver)
-    data = OptimizationInternal(ls, x0, startstats, options.collectstats, linearizer(obj))
-    iteratedata = construct(options.iterator, ls, options.callbackchangesstate)
+    data, iteratedata = newrun(ls, x0, startstats, linearizer(obj), options)
     key = cachekey(x0, options, objective_structure(obj))
-    cache = RunCache(data, iteratedata)
+    cache = RunCache(data, iteratedata, ls)
     return OptimizationWorkspace{typeof(key), typeof(cache)}(key, cache)
 end

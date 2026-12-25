@@ -1,9 +1,6 @@
 # The zero of a step entry, for a zero step
 zerostep(_) = 0.0
 
-# The iterators' name for the linear system's gradient, b
-getgrad(ls) = getb(ls)
-
 # An iterator exists if it has a display name: each iterator defines `iteratorname` beside its
 # `construct`, `reset!!` and `iterate!!`. The names accepted are found from those methods.
 iteratorname(::StaticSymbol) = nothing
@@ -28,34 +25,36 @@ end
 # from rounding alone in an ill-conditioned matrix that is positive definite, without the larger
 # shift below making the step negligible. If it fails, the matrix is not positive definite, and the
 # shifted retry below runs as before.
-@inline function probe_shift!!(data, options)
-    md = maxdiagonal(data)
+@inline function probe_shift!!(data, ls, options)
+    md = maxdiagonal(ls)
     (isfinite(md) && md > 0) || return data, false
-    return solvestep!!(data, options, max(dampingfloor(data), Float64(eps(systemeltype(data)))) * md)
+    return solvestep!!(data, ls, options, max(dampingfloor(ls), Float64(eps(systemeltype(ls)))) * md)
 end
 
 # First diagonal shift tried when an undamped Newton solve fails. `max_diag` is NaN if the
-# diagonal holds a NaN, and `dampen!` ignores a NaN shift, so fall back to a fixed value.
-@inline function initial_shift(data)
-    md = maxdiagonal(data)
+# diagonal holds a NaN, and a solve ignores a NaN shift, so fall back to a fixed value.
+@inline function initial_shift(ls)
+    md = maxdiagonal(ls)
     return isfinite(md) ? max(md * 1e-4, 1e-6) : 1e-6
 end
 
 # The Newton step, shared by Newton and dogleg: the undamped solve, and if it fails the probe and then up to
-# `maxshifts` growing diagonal shifts (none for a non-finite matrix, which damping cannot repair), leaving the system
-# undamped. Returns the state, whether a solve succeeded and whether the undamped one failed.
-@inline function newtonstep!!(data, options, maxshifts::Int)
-    data, ok = solvestep!!(data, options)
+# `maxshifts` growing diagonal shifts (none for a non-finite matrix, which damping cannot repair).
+# Returns the state, whether a solve succeeded and whether the undamped one failed.
+@inline function newtonstep!!(data, ls, options, maxshifts::Int)
+    data, ok = solvestep!!(data, ls, options)
     ok && return data, true, false
-    data, ok = probe_shift!!(data, options)
-    mu = initial_shift(data)
-    shifts = systemisfinite(data) ? maxshifts : 0
+    return shiftednewtonstep!!(data, ls, options, maxshifts)
+end
+@inline function shiftednewtonstep!!(data, ls, options, maxshifts::Int)
+    data, ok = probe_shift!!(data, ls, options)
+    mu = initial_shift(ls)
+    shifts = systemisfinite(ls) ? maxshifts : 0
     while !ok && shifts > 0
         shifts -= 1
-        data, ok = solvestep!!(data, options, mu)
+        data, ok = solvestep!!(data, ls, options, mu)
         mu *= 4.0
     end
-    data = undamp!!(data)
     return data, ok, true
 end
 
@@ -64,6 +63,9 @@ end
 # step or a small change in cost after an accepted restricted step as convergence. Each iterator
 # records it for the step it returns; an iterator that records nothing is never restricted.
 restrictedstep(iteratedata) = false   # COV_EXCL_LINE: runs (test/edgepaths.jl), but a constant-result method is called without running its body, so coverage never counts it
+
+# Whether the iterator makes undamped solves, for which a constant Hessian's factor is worth computing once and keeping
+solvesundamped(iteratedata) = True()
 
 # Newton optimization: a step is restricted when its solve needed a diagonal shift. With callbackchangesstate = false
 # Newton always moves to its trial point, so it linearizes there at once (`linearizetrial!!`) and its `linearize!!`
@@ -79,30 +81,30 @@ construct(::StaticSymbol{:newton}, ls, callbackchangesstate::StaticBool) = Newto
 reset!!(nd::NewtonData) = NewtonData(nd.cost, false, nd.relinearize)
 restrictedstep(nd::NewtonData) = isset(nd.restricted)
 
-@inline function iterate!!(nd::NewtonData, data, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
-    data, ok, restricted = newtonstep!!(data, options, 30)
-    ok || return NewtonData(nd.cost, restricted, nd.relinearize), data, LINSOLVER_FAILED
+@inline function iterate!!(nd::NewtonData, data, ls, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
+    data, ok, restricted = newtonstep!!(data, ls, options, 30)
+    ok || return NewtonData(nd.cost, restricted, nd.relinearize), data, ls, LINSOLVER_FAILED
     data = settrial!!(data)
     if dynamic(nd.relinearize)
-        data, cost = linearizetrial!!(data, fdf!)
-        return NewtonData(cost, restricted, nd.relinearize), data, cost
+        data, ls, cost = linearizetrial!!(data, ls, fdf!)
+        return NewtonData(cost, restricted, nd.relinearize), data, ls, cost
     end
     data, cost = trialcost!!(data, f)
-    return NewtonData(nd.cost, restricted, nd.relinearize), data, cost
+    return NewtonData(nd.cost, restricted, nd.relinearize), data, ls, cost
 end
 
-@inline linearize!!(nd::NewtonData{True}, data, fdf!::FDF) where FDF = (nd, data, nd.cost)
+@inline linearize!!(nd::NewtonData{True}, data, ls, fdf!::FDF) where FDF = (nd, data, ls, nd.cost)
 
 # Dogleg optimization
-struct DoglegData{T, L}
+struct DoglegData{T, TL <: TrialLinearization}
     trustradius::Float64
     maxtrustradius::Float64
     cauchy::T
     newton::T
-    tl::TrialLinearization{L}   # the trial linearization, reused when the trial point is accepted
+    tl::TL                      # the trial linearization, reused when the trial point is accepted
     restricted::WordFlag        # the step returned was not the full Newton point of an unshifted solve
-    DoglegData(trustradius, maxtrustradius, cauchy::T, newton::T, tl::TrialLinearization{L}, restricted) where {T, L} =
-        new{T, L}(trustradius, maxtrustradius, cauchy, newton, tl, restricted)
+    DoglegData(trustradius, maxtrustradius, cauchy::T, newton::T, tl::TL, restricted) where {T, TL} =
+        new{T, TL}(trustradius, maxtrustradius, cauchy, newton, tl, restricted)
 end
 
 DoglegData(ls, maxtrustradius::Float64 = 1e10, callbackchangesstate::StaticBool = True()) =
@@ -114,23 +116,23 @@ reset!!(dd::DoglegData) = DoglegData(0.0, dd.maxtrustradius, dd.cauchy, dd.newto
 restrictedstep(dd::DoglegData) = isset(dd.restricted)
 triallinearization(dd::DoglegData) = dd.tl
 
-@inline function iterate!!(dd::DoglegData, data, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
+@inline function iterate!!(dd::DoglegData, data, ls, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
     tl = discardtrial!!(dd.tl)
     trustradius, cauchy, newton = dd.trustradius, dd.cauchy, dd.newton
     # The data an iteration returns
     out(trustradius, cauchy, newton, tl, restricted) = DoglegData(trustradius, dd.maxtrustradius, cauchy, newton, tl, restricted)
     gradient = getgradient(data)
 
-    gHg = curvature(data, gradient)
+    gHg = curvature(ls, gradient)
     if !isfinite(gHg)
-        return out(trustradius, cauchy, newton, tl, false), data, NO_STEP
+        return out(trustradius, cauchy, newton, tl, false), data, ls, NO_STEP
     end
     gnorm2 = sqnorm(gradient)
     if gnorm2 == 0
         # Stationary point: zero step (outer loop terminates on dstep/reldcost)
         data = setstep!!(zerostep, data, getstep(data))
         data = settrial!!(data)
-        return out(trustradius, cauchy, newton, tl, false), data, getbestcost(data)
+        return out(trustradius, cauchy, newton, tl, false), data, ls, getbestcost(data)
     end
     gnorm = sqrt(gnorm2)
 
@@ -152,14 +154,14 @@ triallinearization(dd::DoglegData) = dd.tl
     newton_norm = Inf
     newton_pred = 0.0
     newton_valid = false
-    data, ok, shifted = newtonstep!!(data, options, 20)   # leaves the system undamped, for the model below
+    data, ok, shifted = newtonstep!!(data, ls, options, 20)
     if ok
         newton = map!!(identity, newton, getstep(data))
         newton_norm = fast_norm(newton)
         newton_dot_g = fast_dot(gradient, newton)
         if isfinite(newton_norm) && newton_dot_g < 0
             # Validity = positive predicted model reduction under the true (undamped) H
-            newton_pred = -predictedchange(data, newton)
+            newton_pred = -predictedchange(data, ls, newton)
             newton_valid = isfinite(newton_pred) && newton_pred > 0
         end
     end
@@ -171,7 +173,7 @@ triallinearization(dd::DoglegData) = dd.tl
         elseif cauchy_ok
             r = cauchy_norm
         else
-            md = maxdiagonal(data)
+            md = maxdiagonal(ls)
             r = (isfinite(md) && md > 0) ? gnorm / md : 1.0
         end
         trustradius = min(r, dd.maxtrustradius)
@@ -218,7 +220,7 @@ triallinearization(dd::DoglegData) = dd.tl
             data = let tau = tau
                 setstep!!((xi, ci) -> xi * tau + ci, data, x, cauchy)
             end
-            pred_red = -predictedchange(data, getstep(data))
+            pred_red = -predictedchange(data, ls, getstep(data))
         else
             # Newton unavailable: full Cauchy step
             data = setstep!!(identity, data, cauchy)
@@ -245,14 +247,14 @@ triallinearization(dd::DoglegData) = dd.tl
             elseif rho > 0.75 && step_norm >= 0.9 * Δ
                 trustradius = min(2.0 * Δ, dd.maxtrustradius)
             end
-            return out(trustradius, cauchy, newton, tl, !(fullnewton && !shifted)), data, cost_
+            return out(trustradius, cauchy, newton, tl, !(fullnewton && !shifted)), data, ls, cost_
         end
 
         # Rejected
         tl = discardtrial!!(tl)
         trustradius = 0.25 * step_norm
         if !(step_sz >= options.dstep) || !(trustradius >= floatmin(Float64)) || inner_iters > 100
-            return out(trustradius, cauchy, newton, tl, false), data, cost_
+            return out(trustradius, cauchy, newton, tl, false), data, ls, cost_
         end
     end
 end
@@ -262,11 +264,11 @@ printoutcallback(cost, x_trial, data, iteratedata::DoglegData) = printoutcallbac
 # Levenberg-Marquardt optimization
 abstract type LevMarData end
 
-struct LevenbergData{L} <: LevMarData
+struct LevenbergData{TL <: TrialLinearization} <: LevMarData
     lambda::Float64
-    tl::TrialLinearization{L}
+    tl::TL
     restricted::WordFlag  # the damping term exceeded the curvature term along the accepted step
-    LevenbergData(lambda, tl::TrialLinearization{L}, restricted) where {L} = new{L}(lambda, tl, restricted)
+    LevenbergData(lambda, tl::TL, restricted) where {TL} = new{TL}(lambda, tl, restricted)
 end
 iteratorname(::StaticSymbol{:levenbergmarquardt}) = "Levenberg-Marquardt"
 construct(::StaticSymbol{:levenbergmarquardt}, ls, callbackchangesstate::StaticBool) = LevenbergData(0.0, TrialLinearization(ls, callbackchangesstate), false)
@@ -279,31 +281,31 @@ reset!!(lmd::LevenbergData) = LevenbergData(0.0, reset!!(lmd.tl), false)
 # Float64, where it was the constant 1e-12; 6.4e-6 for Float32; a starting value, rules.md 26): a higher floor (eps
 # times a large diagonal) holds back the weak directions of an ill-conditioned problem even where Cholesky still
 # resolves a smaller damping, and failed solves are caught by the retry loop.
-@inline dampingcap(data) = Float64(eps(systemeltype(data)))^(3 / 4)
-@inline function lambdafloor(::LevenbergData, data)
-    md = maxdiagonal(data)
-    cap = dampingcap(data)
-    return (isfinite(md) && md > 0) ? min(dampingfloor(data) * md, cap) : cap
+@inline dampingcap(ls) = Float64(eps(systemeltype(ls)))^(3 / 4)
+@inline function lambdafloor(::LevenbergData, ls)
+    md = maxdiagonal(ls)
+    cap = dampingcap(ls)
+    return (isfinite(md) && md > 0) ? min(dampingfloor(ls) * md, cap) : cap
 end
 
-@inline function updatescaling!!(lmd::LevenbergData, data)
+@inline function updatescaling!!(lmd::LevenbergData, ls)
     lmd.lambda == 0 || return lmd
-    md = maxdiagonal(data)
-    return LevenbergData(isfinite(md) ? max(md * 1e-6, lambdafloor(lmd, data)) : 1e-6, lmd.tl, lmd.restricted)
+    md = maxdiagonal(ls)
+    return LevenbergData(isfinite(md) ? max(md * 1e-6, lambdafloor(lmd, ls)) : 1e-6, lmd.tl, lmd.restricted)
 end
 
 # The damped solve, at the damping λ
-@inline dampedsolve!!(lmd::LevenbergData, λ, data, options) = solvestep!!(data, options, λ)
+@inline dampedsolve!!(lmd::LevenbergData, λ, data, ls, options) = solvestep!!(data, ls, options, λ)
 # The data with the damping, the trial linearization and the restricted flag of an iteration
 @inline withlm(lmd::LevenbergData, λ, tl, restricted) = LevenbergData(λ, tl, restricted)
 
-struct MarquardtData{T, L} <: LevMarData
+struct MarquardtData{T, TL <: TrialLinearization} <: LevMarData
     lambda::Float64
     scaling::T
     diag::T               # the undamped diagonal, returned by `getdiagonal!!` in `updatescaling!!`
-    tl::TrialLinearization{L}
+    tl::TL
     restricted::WordFlag
-    MarquardtData(lambda, scaling::T, diag::T, tl::TrialLinearization{L}, restricted) where {T, L} = new{T, L}(lambda, scaling, diag, tl, restricted)
+    MarquardtData(lambda, scaling::T, diag::T, tl::TL, restricted) where {T, TL} = new{T, TL}(lambda, scaling, diag, tl, restricted)
 end
 iteratorname(::StaticSymbol{:levenbergmarquardt_dtd}) = "Levenberg-Marquardt (D'D scaling)"
 construct(::StaticSymbol{:levenbergmarquardt_dtd}, ls, callbackchangesstate::StaticBool) =
@@ -314,14 +316,14 @@ reset!!(lmd::MarquardtData) = MarquardtData(0.0, zerovector!!(lmd.scaling), lmd.
 # Marquardt scaling from the undamped diagonal of A (the squared column norms of J for a Jacobian system), which
 # the system writes (`getdiag!`): a running maximum of its absolute values, a non-finite entry counting as 1,
 # then a floor of 1e-8 times the largest scale (and at least 1e-12). The scale is in the units of diag(A), as
-# `dampen!(ls, λ, s)` expects. The relative floor is about the precision of the matrix: 1e-8 for Float64, and
+# a solve's damping expects. The relative floor is about the precision of the matrix: 1e-8 for Float64, and
 # eps(Float32)^(1/2) ≈ 3.5e-4 for Float32 (the rule of single-precision.md; a starting value).
-@inline function updatescaling!!(lmd::MarquardtData, data)
+@inline function updatescaling!!(lmd::MarquardtData, ls)
     lambda = lmd.lambda == 0 ? 1e-6 : lmd.lambda
-    diag = getdiagonal!!(lmd.diag, data)
+    diag = getdiagonal!!(lmd.diag, ls)
     scaling = map!!(runningmax, lmd.scaling, lmd.scaling, diag)
     m = foldl(max, scaling; init = zero(eltype(scaling)))
-    fl = max(m * scalingfloor(systemeltype(data)), 1e-12)
+    fl = max(m * scalingfloor(systemeltype(ls)), 1e-12)
     scaling = map!!(s -> max(s, fl), scaling, scaling)
     return MarquardtData(lambda, scaling, diag, lmd.tl, lmd.restricted)
 end
@@ -330,9 +332,9 @@ end
 scalingfloor(::Type{Float64}) = 1e-8
 scalingfloor(::Type{T}) where T = Float64(eps(T))^(1 / 2)
 
-@inline lambdafloor(::MarquardtData, data) = min(dampingfloor(data), dampingcap(data))
+@inline lambdafloor(::MarquardtData, ls) = min(dampingfloor(ls), dampingcap(ls))
 
-@inline dampedsolve!!(lmd::MarquardtData, λ, data, options) = solvestep!!(data, options, λ, lmd.scaling)
+@inline dampedsolve!!(lmd::MarquardtData, λ, data, ls, options) = solvestep!!(data, ls, options, λ, lmd.scaling)
 @inline withlm(lmd::MarquardtData, λ, tl, restricted) = MarquardtData(λ, lmd.scaling, lmd.diag, tl, restricted)
 
 @inline dampingnorm(::LevenbergData, x) = sqnorm(x)
@@ -347,6 +349,7 @@ end
 
 restrictedstep(lmd::LevMarData) = isset(lmd.restricted)
 triallinearization(lmd::LevMarData) = lmd.tl
+solvesundamped(::LevMarData) = False()   # every solve is damped
 
 # Whether the damping term exceeds the curvature term along an accepted step s, λ·sᵀDs > sᵀHs.
 # sᵀHs = 2·(predicted − gᵀs), from the undamped predicted change already computed, so this costs
@@ -380,10 +383,10 @@ end
     return cost - best < tol && lm_predicted(lmd, λ, gradient, step) < tol
 end
 
-@inline function iterate!!(levmardata::LevMarData, data, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
+@inline function iterate!!(levmardata::LevMarData, data, ls, f::F, fdf!::FDF, options::OptimizationOptions) where {F, FDF}
     @assert levmardata.lambda >= 0.0
     gradient = getgradient(data)
-    levmardata = updatescaling!!(levmardata, data)
+    levmardata = updatescaling!!(levmardata, ls)
     λ = levmardata.lambda
     mu = 2.0
     tl = discardtrial!!(levmardata.tl)
@@ -394,19 +397,18 @@ end
         inner_iters += 1
         ok = false
         while true
-            data, ok = dampedsolve!!(levmardata, λ, data, options)
+            data, ok = dampedsolve!!(levmardata, λ, data, ls, options)
             ok && break
             tl = discardtrial!!(tl)
             λ *= mu
             mu *= 2.0
             # Damping cannot repair a non-finite matrix: give up at once
-            if λ > 1e16 || !systemisfinite(data)
-                data = undamp!!(data)
+            if λ > 1e16 || !systemisfinite(ls)
                 break
             end
         end
         if !ok
-            return withlm(levmardata, λ, tl, false), data, LINSOLVER_FAILED
+            return withlm(levmardata, λ, tl, false), data, ls, LINSOLVER_FAILED
         end
         step = getstep(data)
         step_sz = maximum(abs, step)::Float64   # finite: the solve succeeded
@@ -417,14 +419,13 @@ end
         firsttrial = false
         if cost_ <= getbestcost(data) || (cost_ === rejectedcost && lm_nochange(levmardata, λ, gradient, step, cost_, getbestcost(data), options)) ||
                 !(step_sz >= options.dstep) || inner_iters > 100 || λ > 1e16
-            data = undamp!!(data)
             restricted = false
             if cost_ <= getbestcost(data)
-                predicted = predictedchange(data, step)
+                predicted = predictedchange(data, ls, step)
                 restricted = lm_restricted(λ, levmardata, data, step, predicted)
-                λ = max(λ * lambda_update_factor(cost_ - getbestcost(data), predicted), lambdafloor(levmardata, data))
+                λ = max(λ * lambda_update_factor(cost_ - getbestcost(data), predicted), lambdafloor(levmardata, ls))
             end
-            return withlm(levmardata, λ, tl, restricted), data, cost_
+            return withlm(levmardata, λ, tl, restricted), data, ls, cost_
         end
         rejectedcost = cost_
         tl = discardtrial!!(tl)
@@ -434,9 +435,9 @@ end
 end
 
 # The linearization at the point the loop moved to, through the trial linearization
-@inline function linearize!!(itdata::Union{LevMarData, DoglegData}, data, fdf!::FDF) where FDF
-    tl, data, cost = linearize!!(itdata.tl, data, fdf!)
-    return withtl(itdata, tl), data, cost
+@inline function linearize!!(itdata::Union{LevMarData, DoglegData}, data, ls, fdf!::FDF) where FDF
+    tl, data, ls, cost = linearize!!(itdata.tl, data, ls, fdf!)
+    return withtl(itdata, tl), data, ls, cost
 end
 @inline withtl(lmd::LevenbergData, tl) = LevenbergData(lmd.lambda, tl, lmd.restricted)
 @inline withtl(lmd::MarquardtData, tl) = MarquardtData(lmd.lambda, lmd.scaling, lmd.diag, tl, lmd.restricted)

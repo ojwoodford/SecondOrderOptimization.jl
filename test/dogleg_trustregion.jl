@@ -46,11 +46,11 @@ using SecondOrderOptimization: OptimizationInternal, DoglegData   # internal nam
     dd = DoglegData(ls)
     # trustradius 1.2 forces alpha (~1.014) < trustradius (1.2) < newton_norm (~1.414)
     dd = DoglegData(1.2, dd.maxtrustradius, dd.cauchy, dd.newton, dd.tl, dd.restricted)
-    data = OptimizationInternal(ls, @SVector([0.0, 0.0]), SecondOrderOptimization.Stats())
-    data, cost0 = SecondOrderOptimization.computelinearization!!(data, aniso_fdf!, data.variables)
+    data = OptimizationInternal(ls, @SVector([0.0, 0.0]), SecondOrderOptimization.Stats(), True(), aniso_fdf!)
+    data, ls, cost0 = SecondOrderOptimization.linearizeat!!(data, ls, aniso_fdf!, data.variables)
     data = SecondOrderOptimization.withfield(data, Val(:bestcost), cost0)
-    dd, data, cost1 = SecondOrderOptimization.iterate!!(dd, data, aniso_cost, aniso_fdf!, OptimizationOptions(iterator=:dogleg))
-    step = SecondOrderOptimization.getx(data.linsystem)
+    dd, data, ls, cost1 = SecondOrderOptimization.iterate!!(dd, data, ls, aniso_cost, aniso_fdf!, OptimizationOptions(iterator=:dogleg))
+    step = data.step
     # The step must have norm exactly equal to trustradius (1.2) before potential expansion
     @test isapprox(norm(step), 1.2; atol=1e-6)
     # Cost must be lower
